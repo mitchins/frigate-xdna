@@ -17,7 +17,7 @@ motion and resizing still happen on your CPU/GPU as Frigate configures.
 | NPU | Chips (PCI ID) | Image | Setup | Results |
 |---|---|---|---|---|
 | XDNA2 | Ryzen AI Max 300, Strix Halo (`1022:17f0`) | `ghcr.io/mitchins/frigate-xdna` | [below](#run-it) | [320](docs/YOLOV9-320-SCALING.md), [640](docs/YOLOV9-640-SCALING.md) |
-| XDNA1 | Ryzen 7040 / 8040, Phoenix / Hawk Point (`1022:1502`) | local build, no published image | [XDNA1.md](docs/XDNA1.md) | [320](docs/YOLOV9-320-XDNA1.md), [640](docs/YOLOV9-640-XDNA1.md) |
+| XDNA1 | Ryzen 7040 / 8040, Phoenix / Hawk Point (`1022:1502`) | local build (CI-built, not published) | [XDNA1.md](docs/XDNA1.md) | [320](docs/YOLOV9-320-XDNA1.md), [640](docs/YOLOV9-640-XDNA1.md) |
 
 `tools/detect-npu.sh` tells you which row your host is. Side-by-side numbers:
 [SCALING-COMPARISON.md](docs/SCALING-COMPARISON.md). Both are tested with Frigate 0.18

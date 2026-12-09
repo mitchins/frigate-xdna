@@ -1,16 +1,31 @@
 # AMD XDNA1 NPU
 
 Ryzen AI 7040 / 8040 (XDNA1 / `RyzenAI-npu1`, Phoenix and Hawk Point, PCI `1022:1502`).
-Tested on one Ryzen 9 7940HS with stock Frigate 0.18.3. The image is a local build; nothing
-is published.
+Tested on one Ryzen 9 7940HS with stock Frigate 0.18.3. The image is a local build; CI builds it
+but nothing is published.
 
 | | |
 |---|---|
 | Backend | `FXDNA_BACKEND=xdna1` (set by the image), open mlir-aie / Peano toolchain |
-| Image | `packaging/xdna1/Containerfile.appliance`, non-root, `fxdna serve` |
+| Image | `packaging/xdna1/Dockerfile`, non-root, `fxdna serve` |
 | Models | local YOLOv9 ONNX, static `[1,3,H,H]` float32, 320 or 640 |
 | Results | [320](YOLOV9-320-XDNA1.md), [640](YOLOV9-640-XDNA1.md), [vs XDNA2](SCALING-COMPARISON.md) |
 | Not supported | Frigate+ downloads, more than one resident model, other XDNA chips |
+
+## Why XDNA1 and XDNA2 are separate images
+
+- **Hardware stack.** XDNA2 uses AMD's audited vendor payload (XRT 2.25, FlexMLRT, VAIML
+  compiler); XDNA1 uses the distribution's XRT and the open mlir-aie / Peano toolchain.
+- **Licence scope.** The XDNA1 image holds no AMD vendor binary (Apache-2.0 WITH
+  LLVM-exception components only). The XDNA2 image is distributed under the AMD EULA
+  incorporated-distribution route. The two licence sets are not known to conflict, but merging
+  them would put the AMD binaries in every XDNA1 pull and change the audited distribution
+  scope, which needs a renewed component review. This is an engineering reading, not legal
+  advice.
+- **Inside each image** the compile and inference environments stay separate.
+- **CI.** `build.yml` builds this image on every PR without pushing it. The XDNA2 image needs
+  the private vendor payload and is built only by `release.yml` (see [RELEASE.md](RELEASE.md)).
+  Neither CI job runs on an NPU.
 
 ## How it differs from XDNA2
 
@@ -61,7 +76,7 @@ Reboot (or log out and back in); in a new terminal `ulimit -Hl` prints `unlimite
 
 ```bash
 # build (repository root); builds locally, publishes nothing
-podman build -f packaging/xdna1/Containerfile.appliance -t xdna-appliance .
+podman build -f packaging/xdna1/Dockerfile -t xdna-appliance .
 
 # the port is published on loopback only; there is no authentication on the endpoint
 podman run -d --name fxdna --device /dev/accel/accel0 --group-add keep-groups --ulimit memlock=-1 \
@@ -86,9 +101,16 @@ docker compose exec xdna fxdna prepare local://<model> --wait
 docker compose exec xdna fxdna activate local://<model> --wait
 ```
 
-`tools/detect-npu.sh` prints which image your host's NPU needs. The overlay was checked only as
-the same hardening flags under `podman run`; starting a model through `FXDNA_MODELS` on this
-backend has not been tried.
+Run `tools/detect-npu.sh` once: it prints which image and compose overlay your host's NPU needs.
+
+The overlay was run end to end with `podman-compose` 1.3.0 (rootless Podman 5.4.2; `docker compose`
+itself was not run), with `FXDNA_MODELS=local://yolov9-s-v22-best_320`: the model was prepared at
+start-up, the service then waited for Frigate, and a Frigate-style client (20 frames) activated it
+(6/6 reference detections matched, `fxdna health --ready` exit 0). `down` removed the container and
+left the device idle. Under rootless Podman the shipped `compose.yaml` needed three changes for that
+run: `group_add: [keep-groups]` (a numeric `NPU_GID` is refused with `DEVICE_UNAVAILABLE`), no
+`uid=`/`gid=` in the `/run` tmpfs options (Podman rejects them), and `restart: "no"` so a device fault
+cannot restart-loop. Docker accepts the file as shipped.
 
 Point Frigate at it like the XDNA2 sidecar (the same ONNX file must be visible to Frigate):
 
@@ -163,7 +185,7 @@ gate is `fxdna health --ready`.
 
 ## Development
 
-`make test` runs the hardware-free suites. The dev image (`packaging/xdna1/Containerfile.dev`,
+`make test` runs the hardware-free suites. The dev image (`packaging/xdna1/Dockerfile.dev`,
 launched by `tools/xdna1/dev-container.sh`) is for hardware work; inside it:
 
 ```bash
@@ -179,10 +201,11 @@ dependencies are installed with `pip --require-hashes` from `packaging/xdna1/req
 
 ## Known gaps
 
-- Not run on Frigate 0.18.0; `make test-frigate-e2e` is unimplemented.
+- Stock Frigate was run on 0.18.3 only (about 6 minutes, 8 cameras, S-320); not on 0.18.0, and `make test-frigate-e2e` is unimplemented.
+- The compose overlay was run with `podman-compose` and the changes above, not with `docker compose`.
 - `mlir_aie` / `llvm-aie` come from nightly wheel indexes: sha256-pinned, but old builds can
   disappear.
-- The kernel log was checked by hand by the host owner (nothing XDNA-related), not captured.
+- The kernel log was checked by hand by the host owner (nothing XDNA-related for the earlier runs; nothing alarming for the compose run), not captured.
 
 ## Licensing
 

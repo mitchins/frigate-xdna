@@ -53,6 +53,13 @@ LLVM-exception) as sha256-pinned wheels, and XRT from the distribution; none is 
 this repository. Compiled artifacts in the user's data volume are outputs of that
 toolchain from the user's own model. Model weights are user-supplied and not committed.
 
+## Two images, two licence sets
+
+The XDNA2 appliance (`packaging/Dockerfile`) carries the AMD vendor payload above. The
+XDNA1 appliance (`packaging/xdna1/Dockerfile`) carries none of it. They are
+built and distributed separately, and are not to be merged into one image without a renewed
+component review of the distribution scope.
+
 ## Test-only shims
 
 `tests/upstream/frigate_shims/` contains minimal test-harness modules for

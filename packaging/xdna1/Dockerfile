@@ -6,7 +6,7 @@
 #   --ulimit memlock=-1 -e FXDNA_OFFLINE=true -p 127.0.0.1:5555:5555
 #   -v <data>:/data -v <models>:/models:ro xdna-appliance
 # Build from the repository root:
-#   podman build -f packaging/xdna1/Containerfile.appliance -t xdna-appliance .
+#   podman build -f packaging/xdna1/Dockerfile -t xdna-appliance .
 FROM docker.io/library/ubuntu:26.04 AS build
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
