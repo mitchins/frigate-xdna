@@ -161,11 +161,11 @@ class NpuPipeline:
         m=plan_model.DEFAULT_TILE_M,
     ):
         import onnx
-        from onnx import shape_inference, utils
+        from onnx import utils
 
         from . import make_artifact
 
-        model = shape_inference.infer_shapes(onnx.load(model_path))
+        model = plan_model.normalize(onnx.load(model_path))
         P = plan_model.build(model, m)
         errs = plan_model.check(P)
         if errs:

@@ -12,7 +12,7 @@ import tempfile
 
 import numpy as np
 import onnx
-from onnx import numpy_helper, shape_inference, utils
+from onnx import numpy_helper, utils
 
 from . import plan_io, plan_model
 
@@ -181,7 +181,7 @@ def detect_dfl_head(model, P, heads):
 def build_artifact(model_path, xclbin, stream_dir, out, m=plan_model.DEFAULT_TILE_M):
     with open(model_path, "rb") as f:
         model_bytes = f.read()
-    model = shape_inference.infer_shapes(onnx.load_from_string(model_bytes))
+    model = plan_model.normalize(onnx.load_from_string(model_bytes))
     P = plan_model.build(model, m)
     errs = plan_model.check(P)
     if errs:

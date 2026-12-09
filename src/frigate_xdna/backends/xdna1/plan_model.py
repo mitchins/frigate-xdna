@@ -66,6 +66,7 @@ def _graph(model):
     shapes = {}
     for v in list(g.value_info) + list(g.input) + list(g.output):
         shapes[v.name] = [d.dim_value for d in v.type.tensor_type.shape.dim]
+    skip = _fold_constants(g, init, shapes)
     sig = {n.input[0]: n for n in g.node if n.op_type == "Sigmoid"}
     silu = {}
     for n in g.node:
@@ -73,13 +74,218 @@ def _graph(model):
             for a in n.input:
                 if a in sig and sig[a].output[0] in n.input:
                     silu[a] = n.output[0]
-    skip = set()
     for idx, n in enumerate(g.node):
         if n.op_type == "Sigmoid" and n.input[0] in silu:
             skip.add(idx)
         if n.op_type == "Mul" and any(a in silu for a in n.input):
             skip.add(idx)
     return g, init, shapes, silu, skip
+
+
+def _fold_constants(g, init, shapes):
+    """Fold Constant nodes and all-constant shape arithmetic into `init`.
+
+    Exports that were not run through onnx-simplifier (opset <= 12 `Constant`
+    nodes, `Shape -> Gather -> Add` chains) carry values that are constants for
+    a static input. Only nodes whose inputs are all constant are folded, so a
+    data-path node is never touched; anything not understood is left in place
+    and the planner refuses it as before. Returns the folded node indexes.
+    """
+    from onnx import helper, numpy_helper
+
+    def attr(n, name, default=None):
+        for a in n.attribute:
+            if a.name == name:
+                return helper.get_attribute_value(a)
+        return default
+
+    def ints(n, k, name):
+        if len(n.input) > k and n.input[k]:
+            return [int(v) for v in init[n.input[k]].reshape(-1)]
+        v = attr(n, name)
+        return None if v is None else [int(x) for x in v]
+
+    def one(n):
+        t, x = n.op_type, [init.get(i) for i in n.input]
+        if t == "Constant":
+            val = [a for a in n.attribute if a.name == "value"]
+            return numpy_helper.to_array(val[0].t) if len(val) == 1 else None
+        if t == "Shape":
+            d = shapes.get(n.input[0])
+            return np.array(d, np.int64) if d and all(d) else None
+        if any(v is None for v in x):
+            return None
+        if t == "Gather":
+            return np.take(x[0], x[1], axis=attr(n, "axis", 0))
+        if t in ("Add", "Sub", "Mul"):
+            return {"Add": np.add, "Sub": np.subtract, "Mul": np.multiply}[t](
+                x[0], x[1]
+            )
+        if t == "Div":
+            return x[0] // x[1] if x[0].dtype.kind in "iu" else x[0] / x[1]
+        if t == "Concat":
+            return np.concatenate(x, axis=attr(n, "axis", 0))
+        if t == "Squeeze":
+            ax = ints(n, 1, "axes")
+            return np.squeeze(x[0], axis=None if ax is None else tuple(ax))
+        if t == "Unsqueeze":
+            return np.expand_dims(x[0], tuple(ints(n, 1, "axes")))
+        if t == "Reshape":
+            return x[0].reshape([int(v) for v in x[1]])
+        if t == "Cast":
+            return x[0].astype(helper.tensor_dtype_to_np_dtype(attr(n, "to")))
+        return None
+
+    skip = set()
+    for idx, n in enumerate(g.node):
+        if len(n.output) != 1 or n.output[0] in init:
+            continue
+        try:
+            v = one(n)
+        except (ValueError, TypeError, IndexError, KeyError):
+            v = None
+        if v is not None:
+            init[n.output[0]] = np.asarray(v)
+            skip.add(idx)
+    return skip
+
+
+def normalize(model):
+    """Return `model` with shape inference done and constant arithmetic folded.
+
+    Folding runs to a fixpoint: a folded `Shape -> Gather -> Add` chain can be
+    the `ends` of a Slice whose output shape inference could not otherwise
+    resolve. A `Unsqueeze* -> Concat(0) -> ReduceSum(0)` group is rewritten to
+    the equivalent `Sum` node. Input is not modified.
+    """
+    import onnx
+    from onnx import helper, numpy_helper, shape_inference
+
+    m = onnx.ModelProto()
+    m.CopyFrom(model)
+    m = shape_inference.infer_shapes(m)
+    for _ in range(8):
+        g = m.graph
+        init = {i.name: numpy_helper.to_array(i) for i in g.initializer}
+        have = set(init)
+        shapes = {}
+        for v in list(g.value_info) + list(g.input) + list(g.output):
+            shapes[v.name] = [d.dim_value for d in v.type.tensor_type.shape.dim]
+        skip = _fold_constants(g, init, shapes)
+        new = [g.node[i] for i in sorted(skip)]
+        if not new:
+            break
+        keep = [n for i, n in enumerate(g.node) if i not in skip]
+        for n in new:
+            if n.output[0] not in have:
+                g.initializer.append(
+                    numpy_helper.from_array(init[n.output[0]], n.output[0])
+                )
+        del g.node[:]
+        g.node.extend(keep)
+        m = shape_inference.infer_shapes(m)
+    _drop_identity_resizes(m.graph)
+    _rewrite_sums(m.graph, helper)
+    return shape_inference.infer_shapes(m)
+
+
+def _drop_identity_resizes(g):
+    """Rewire consumers of a nearest `Resize` whose output size equals its input."""
+    from onnx import numpy_helper
+
+    init = {i.name: numpy_helper.to_array(i) for i in g.initializer}
+    shp = {
+        v.name: [d.dim_value for d in v.type.tensor_type.shape.dim]
+        for v in list(g.value_info) + list(g.input)
+    }
+    outs = {o.name for o in g.output}
+    prod = {o: n for n in g.node for o in n.output}
+    alias = {}
+    for n in g.node:
+        if n.op_type != "Resize" or n.output[0] in outs:
+            continue
+        src_node = prod.get(n.input[0])
+        if src_node is not None and src_node.op_type in ("Slice", "Split"):
+            continue  # a Split window is not a stored tensor: keep the Resize
+        if any(a.name == "mode" and a.s != b"nearest" for a in n.attribute):
+            continue
+        sizes = init.get(n.input[3]) if len(n.input) > 3 and n.input[3] else None
+        scales = init.get(n.input[2]) if len(n.input) > 2 and n.input[2] else None
+        src = shp.get(n.input[0])
+        same = (
+            sizes is not None and src and [int(v) for v in sizes] == src and all(src)
+        ) or (
+            scales is not None
+            and scales.size == 4
+            and all(float(v) == 1.0 for v in scales)
+        )
+        if same:
+            alias[n.output[0]] = n.input[0]
+    if not alias:
+        return
+    keep = [n for n in g.node if not (n.op_type == "Resize" and n.output[0] in alias)]
+    for n in keep:
+        for k, i in enumerate(n.input):
+            while i in alias:
+                i = alias[i]
+            n.input[k] = i
+    del g.node[:]
+    g.node.extend(keep)
+
+
+def _rewrite_sums(g, helper):
+    """`Unsqueeze* -> Concat(0) -> ReduceSum(0, keepdims 0)` becomes `Sum`."""
+    from onnx import numpy_helper
+
+    init = {i.name: numpy_helper.to_array(i) for i in g.initializer}
+    prod = {o: n for n in g.node for o in n.output}
+    uses = {}
+    for n in g.node:
+        for i in n.input:
+            uses[i] = uses.get(i, 0) + 1
+
+    def axes(n, k):
+        if len(n.input) > k and n.input[k] in init:
+            return [int(v) for v in init[n.input[k]].reshape(-1)]
+        for a in n.attribute:
+            if a.name == "axes":
+                return [int(v) for v in a.ints]
+        return None
+
+    drop, repl = set(), {}
+    for n in g.node:
+        if n.op_type != "ReduceSum" or axes(n, 1) != [0]:
+            continue
+        kd = [a.i for a in n.attribute if a.name == "keepdims"]
+        c = prod.get(n.input[0])
+        if kd != [0] or c is None or c.op_type != "Concat" or uses[c.output[0]] != 1:
+            continue
+        if [a.i for a in c.attribute if a.name == "axis"] != [0]:
+            continue
+        us = [prod.get(i) for i in c.input]
+        if any(
+            u is None
+            or u.op_type != "Unsqueeze"
+            or axes(u, 1) != [0]
+            or uses[u.output[0]] != 1
+            for u in us
+        ):
+            continue
+        repl[n.output[0]] = helper.make_node(
+            "Sum", [u.input[0] for u in us], [n.output[0]], name=n.name + "_sum"
+        )
+        drop.update(id(x) for x in us + [c, n])
+    if repl:
+        out = []
+        for x in g.node:
+            if id(x) in drop:
+                r = repl.get(x.output[0]) if x.op_type == "ReduceSum" else None
+                if r is not None:
+                    out.append(r)
+            else:
+                out.append(x)
+        del g.node[:]
+        g.node.extend(out)
 
 
 def _is_dfl_conv(n, init):
@@ -337,7 +543,7 @@ def _resize_scale(n, init, shapes, name):
             and sv[0] == 1.0
             and sv[1] == 1.0
             and sv[2] == sv[3]
-            and sv[2] in (2.0, 4.0, 8.0)
+            and sv[2] in (1.0, 2.0, 4.0, 8.0, 16.0)
         ):
             return int(sv[2])
     sizes = init.get(n.input[3]) if len(n.input) > 3 and n.input[3] else None
@@ -349,11 +555,11 @@ def _resize_scale(n, init, shapes, name):
             and sz[1] == in_shp[1]
             and sz[2] == sz[3]
             and sz[2] % in_shp[2] == 0
-            and sz[2] // in_shp[2] in (2, 4, 8)
+            and sz[2] // in_shp[2] in (1, 2, 4, 8, 16)
         ):
             return sz[2] // in_shp[2]
     raise PlanError(
-        f"Resize {name}: only nearest-neighbour x2/x4/x8 with constant scales "
+        f"Resize {name}: only nearest-neighbour x2/x4/x8/x16 with constant scales "
         "or sizes is supported"
     )
 
@@ -497,7 +703,12 @@ def build(model, m=DEFAULT_TILE_M):
                     )
                 parts = [(n.output[0], s0, e0)]
             else:
-                sizes = [int(v) for v in init[n.input[1]]]
+                if len(n.input) > 1 and n.input[1] in init:
+                    sizes = [int(v) for v in init[n.input[1]]]
+                elif _attr(n, "split") is not None:
+                    sizes = [int(v) for v in _attr(n, "split")]  # opset <= 12
+                else:
+                    raise PlanError(f"Split {n.name}: needs constant split sizes")
                 acc = 0
                 parts = []
                 for o, sz in zip(n.output, sizes):
@@ -647,11 +858,15 @@ def build(model, m=DEFAULT_TILE_M):
             kh = w.shape[2]
             out = silu.get(n.output[0], n.output[0])
             mode = 1 if n.output[0] in silu else 0
-            from_image = first_conv and n.input[0] == inp_name
-            if from_image:
+            from_image = n.input[0] == inp_name
+            if from_image and first_conv:
                 P.layer0 = dict(node=n.name, w=w, b=b, out=out)
             first_conv = False
             kind = "p" if kh == 1 else ("s" if stride == [2, 2] else "t")
+            if from_image and kind != "s":
+                raise PlanError(
+                    f"Conv {n.name}: only stride-2 convolutions may read the image"
+                )
             osl = slots[out]
             orr = regions[osl.region]
             wd = _dense(w, groups)
@@ -786,13 +1001,42 @@ def check(P):
         pitch = P.regions[rid]["pitch"]
         lst = sorted(lst)
         for (a0, a1, ta), (b0, b1, tb) in zip(lst, lst[1:]):
-            if b0 < a1 and not _is_view(P, ta, tb):
+            if (
+                b0 < a1
+                and not _is_view(P, ta, tb)
+                and not _disjoint_readonly_views(P, ta, tb)
+            ):
                 errs.append(
                     f"region {rid}: slots {ta} [{a0},{a1}) and {tb} [{b0},{b1}) overlap"
                 )
         if lst[-1][1] > pitch:
             errs.append(f"region {rid}: slot exceeds pitch {pitch}")
     return errs
+
+
+def _written_tensors(P):
+    w = {layer.out_tensor for layer in P.layers}
+    for st in P.steps:
+        if st[0] == "host":
+            w.add(st[1].dst)
+    return w
+
+
+def _disjoint_readonly_views(P, ta, tb):
+    """Two never-written slots whose live channels are disjoint may share padding.
+
+    Unaligned Slice/Split outputs are 32-aligned windows with -1 (zero-weight)
+    padding; neighbouring windows overlap in that padding only.
+    """
+    written = _written_tensors(P)
+    if ta in written or tb in written:
+        return False
+
+    def live(t):
+        s = P.slots[t]
+        return {s.c0 + k for k, ch in enumerate(s.li) if ch >= 0}
+
+    return not (live(ta) & live(tb))
 
 
 def _is_view(P, ta, tb):
@@ -827,9 +1071,8 @@ def weights_blob(P):
 
 if __name__ == "__main__":
     import onnx
-    from onnx import shape_inference
 
-    P = build(shape_inference.infer_shapes(onnx.load(sys.argv[1])), DEFAULT_TILE_M)
+    P = build(normalize(onnx.load(sys.argv[1])), DEFAULT_TILE_M)
     errs = check(P)
     assert not errs, errs[:5]
     a = generator_args(P)

@@ -1,7 +1,8 @@
 """Benchmark of a running XDNA1 sidecar in the protocol of docs/YOLOV9-320-SCALING.md.
 
 ZMQ handshake -> known-crop person check -> fixed-tensor sequential benchmark
-(N requests after WARMUP warmups, one 1x3x320x320 tensor); client-observed p50/p95/p99,
+(N requests after WARMUP warmups, one 1x3xSZxSZ tensor, SZ from env BENCH_SIZE,
+default 320); client-observed p50/p95/p99,
 sustained req/s = N / total. Also: CPU time of the sidecar processes (manager + worker)
 per request, and the SoC power sensor (amdgpu PPT) during the run against idle windows
 before and after.
@@ -22,6 +23,7 @@ import zmq
 endpoint, model_path, image = sys.argv[1], sys.argv[2], sys.argv[3]
 N = int(sys.argv[4]) if len(sys.argv) > 4 else 300
 WARM = int(sys.argv[5]) if len(sys.argv) > 5 else 20
+SZ = int(os.environ.get("BENCH_SIZE", "320"))
 
 ctx = zmq.Context()
 sock = ctx.socket(zmq.REQ)
@@ -44,10 +46,10 @@ if not (r.get("model_saved") and r.get("model_loaded")):
 
 rgb = cv2.cvtColor(cv2.imread(image), cv2.COLOR_BGR2RGB)
 x = np.ascontiguousarray(
-    (cv2.resize(rgb, (320, 320)).astype(np.float32) / 255.0).transpose(2, 0, 1)[None]
+    (cv2.resize(rgb, (SZ, SZ)).astype(np.float32) / 255.0).transpose(2, 0, 1)[None]
 )
 hdr = json.dumps(
-    {"shape": [1, 3, 320, 320], "dtype": "float32", "model_type": "yologeneric"}
+    {"shape": [1, 3, SZ, SZ], "dtype": "float32", "model_type": "yologeneric"}
 ).encode()
 body = x.tobytes()
 
@@ -146,7 +148,7 @@ def run():
 _, p_idle1 = window(idle)
 lat = np.array(lat) * 1e3
 p50, p95, p99 = (np.percentile(lat, q) for q in (50, 95, 99))
-print(f"N={N} (+{WARM} warmup), sequential, one fixed 1x3x320x320 tensor over zmq")
+print(f"N={N} (+{WARM} warmup), sequential, one fixed 1x3x{SZ}x{SZ} tensor over zmq")
 print(
     f"client-observed latency p50 {p50:.2f} / p95 {p95:.2f} / p99 {p99:.2f} ms "
     f"(min {lat.min():.2f}, max {lat.max():.2f}); sustained {N / total:.1f} req/s"

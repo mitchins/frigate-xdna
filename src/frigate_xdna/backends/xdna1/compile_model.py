@@ -20,7 +20,6 @@ import time
 
 import numpy as np
 import onnx
-from onnx import shape_inference
 
 from . import make_artifact, plan_model
 
@@ -108,7 +107,7 @@ def main(src, workdir, out, jobs=4):
     os.makedirs(workdir, exist_ok=True)
     t0 = time.time()
     m = plan_model.DEFAULT_TILE_M
-    model = shape_inference.infer_shapes(onnx.load(src))
+    model = plan_model.normalize(onnx.load(src))
     say("PLANNING")
     try:
         P = plan_model.build(model, m)

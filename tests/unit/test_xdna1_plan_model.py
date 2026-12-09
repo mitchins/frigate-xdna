@@ -722,6 +722,203 @@ class TestPlanModelReal(unittest.TestCase):
         self.assertGreaterEqual(len(P.segments), 1)
 
 
+@unittest.skipUnless(HAVE_ONNX, "onnx not installed")
+class TestConstantNodes(unittest.TestCase):
+    """opset <= 12 exports (Frigate route) carry int64 constants as nodes."""
+
+    def test_constant_nodes_plan_like_initializers(self):
+        from frigate_xdna.backends.xdna1 import plan_model
+
+        base = _yolov9_t_like_model()
+        m = onnx.ModelProto()
+        m.CopyFrom(base)
+        g = m.graph
+        moved = [i for i in g.initializer if i.data_type == TensorProto.INT64]
+        self.assertTrue(moved)
+        names = {i.name for i in moved}
+        keep = [i for i in g.initializer if i.name not in names]
+        consts = [
+            helper.make_node("Constant", [], [i.name], value=i, name="c_" + i.name)
+            for i in moved
+        ]
+        del g.initializer[:]
+        g.initializer.extend(keep)
+        nodes = list(g.node)
+        del g.node[:]
+        g.node.extend(consts + nodes)
+        P0 = plan_model.build(shape_inference.infer_shapes(base))
+        P1 = plan_model.build(shape_inference.infer_shapes(m))
+        self.assertEqual(len(P1.steps), len(P0.steps))
+        self.assertEqual(P1.copies, P0.copies)
+
+
+@unittest.skipUnless(HAVE_ONNX, "onnx not installed")
+class TestNormalize(unittest.TestCase):
+    """Passes that let unsimplified Frigate exports (dbro, WongKinYiu) plan."""
+
+    def _pm(self):
+        from frigate_xdna.backends.xdna1 import plan_model
+
+        return plan_model
+
+    def _model(self, nodes, inits, outputs, inputs=None):
+        g = helper.make_graph(
+            nodes,
+            "g",
+            inputs
+            or [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 4, 8, 8])],
+            outputs,
+            initializer=inits,
+        )
+        return helper.make_model(g, opset_imports=[helper.make_opsetid("", 13)])
+
+    def test_shape_gather_add_chain_folds_to_an_initializer(self):
+        pm = self._pm()
+        inits = []
+        idx = _const(inits, "idx", [2])
+        one = _const(inits, "one", [1])
+        nodes = [
+            helper.make_node("Shape", ["x"], ["s"]),
+            helper.make_node("Gather", ["s", idx], ["h"], axis=0),
+            helper.make_node("Add", ["h", one], ["h1"]),
+            helper.make_node("Relu", ["x"], ["y"]),
+        ]
+        out = [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 4, 8, 8])]
+        m = pm.normalize(self._model(nodes, inits, out))
+        self.assertEqual([n.op_type for n in m.graph.node], ["Relu"])
+        got = {i.name: numpy_helper.to_array(i) for i in m.graph.initializer}
+        self.assertEqual(got["h1"].tolist(), [9])
+
+    def test_data_path_nodes_are_never_folded(self):
+        pm = self._pm()
+        inits = []
+        k = _const(inits, "k", [1.0], np.float32)
+        nodes = [helper.make_node("Add", ["x", k], ["y"])]
+        out = [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 4, 8, 8])]
+        m = pm.normalize(self._model(nodes, inits, out))
+        self.assertEqual([n.op_type for n in m.graph.node], ["Add"])
+
+    def test_unsqueeze_concat_reducesum_becomes_sum(self):
+        pm = self._pm()
+        inits = []
+        ax = _const(inits, "ax", [0])
+        nodes = [
+            helper.make_node("Relu", ["x"], ["a"]),
+            helper.make_node("Neg", ["x"], ["b"]),
+            helper.make_node("Unsqueeze", ["a", ax], ["ua"]),
+            helper.make_node("Unsqueeze", ["b", ax], ["ub"]),
+            helper.make_node("Concat", ["ua", "ub"], ["c"], axis=0),
+            helper.make_node("ReduceSum", ["c", ax], ["y"], keepdims=0),
+        ]
+        out = [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 4, 8, 8])]
+        m = pm.normalize(self._model(nodes, inits, out))
+        self.assertEqual([n.op_type for n in m.graph.node], ["Relu", "Neg", "Sum"])
+        self.assertEqual(list(m.graph.node[-1].input), ["a", "b"])
+
+    def test_identity_resize_is_removed_but_real_resize_stays(self):
+        pm = self._pm()
+        inits = []
+        same = _const(inits, "same", [1, 4, 8, 8])
+        up = _const(inits, "up", [1, 4, 16, 16])
+        nodes = [
+            helper.make_node("Resize", ["x", "", "", same], ["r"], mode="nearest"),
+            helper.make_node("Resize", ["r", "", "", up], ["y"], mode="nearest"),
+        ]
+        out = [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 4, 16, 16])]
+        m = pm.normalize(self._model(nodes, inits, out))
+        self.assertEqual([n.op_type for n in m.graph.node], ["Resize"])
+        self.assertEqual(m.graph.node[0].input[0], "x")
+
+
+@unittest.skipUnless(HAVE_ONNX, "onnx not installed")
+class TestOpsetTwelveForms(unittest.TestCase):
+    def test_resize_x16_by_sizes_and_scales(self):
+        from frigate_xdna.backends.xdna1 import plan_model as pm
+
+        n = helper.make_node("Resize", ["x", "", "sc", "sz"], ["y"])
+        init = {"sc": np.array([], np.float32), "sz": np.array([1, 64, 160, 160])}
+        self.assertEqual(pm._resize_scale(n, init, {"x": [1, 64, 10, 10]}, "r"), 16)
+        init = {"sc": np.array([1, 1, 16, 16], np.float32)}
+        self.assertEqual(pm._resize_scale(n, init, {}, "r"), 16)
+        with self.assertRaises(pm.PlanError):
+            init = {"sc": np.array([1, 1, 32, 32], np.float32)}
+            pm._resize_scale(n, init, {}, "r")
+
+    def test_split_sizes_from_attribute_plan_like_the_input_form(self):
+        from frigate_xdna.backends.xdna1 import plan_model as pm
+
+        base = _yolov9_t_like_model()
+        m = onnx.ModelProto()
+        m.CopyFrom(base)
+        g = m.graph
+        inits = {i.name: i for i in g.initializer}
+        done = 0
+        for n in g.node:
+            if n.op_type == "Split" and len(n.input) > 1 and n.input[1] in inits:
+                sizes = [int(v) for v in numpy_helper.to_array(inits[n.input[1]])]
+                del n.input[1:]
+                n.attribute.append(helper.make_attribute("split", sizes))
+                done += 1
+        if not done:
+            self.skipTest("model has no Split with an input form")
+        P0 = pm.build(shape_inference.infer_shapes(base))
+        P1 = pm.build(shape_inference.infer_shapes(m))
+        self.assertEqual(len(P1.steps), len(P0.steps))
+
+
+@unittest.skipUnless(HAVE_ONNX, "onnx not installed")
+class TestSiblingViewOverlap(unittest.TestCase):
+    """Neighbouring unaligned Split windows share only zero-weight padding."""
+
+    def _plan(self, written=()):
+        from types import SimpleNamespace
+
+        from frigate_xdna.backends.xdna1 import plan_model
+
+        a_li = [-1] * 384
+        for k in range(360):
+            a_li[240 - 224 + k] = k
+        b_li = [-1] * 512
+        for k in range(480):
+            b_li[600 - 576 + k] = k
+        slots = {
+            "a": plan_model.Slot("a", 1, 360, a_li, "r", 224),
+            "b": plan_model.Slot("b", 1, 480, b_li, "r", 576),
+        }
+        layers = [SimpleNamespace(out_tensor=t) for t in written]
+        return plan_model, SimpleNamespace(slots=slots, layers=layers, steps=[])
+
+    def test_disjoint_readonly_windows_may_overlap_in_padding(self):
+        pm, P = self._plan()
+        self.assertTrue(pm._disjoint_readonly_views(P, "a", "b"))
+
+    def test_a_written_slot_never_overlaps(self):
+        pm, P = self._plan(written=["b"])
+        self.assertFalse(pm._disjoint_readonly_views(P, "a", "b"))
+
+    def test_overlapping_live_channels_are_refused(self):
+        pm, P = self._plan()
+        P.slots["b"].li[0] = 0  # position 576 is live in both windows
+        self.assertFalse(pm._disjoint_readonly_views(P, "a", "b"))
+
+    def test_identity_resize_on_a_split_window_is_kept(self):
+        from frigate_xdna.backends.xdna1 import plan_model as pm
+
+        inits = []
+        sz = _const(inits, "sz", [1, 4, 8, 8])
+        sp = _const(inits, "sp", [2, 2])
+        nodes = [
+            helper.make_node("Split", ["x", sp], ["a", "b"], axis=1),
+            helper.make_node("Resize", ["a", "", "", sz], ["r"], mode="nearest"),
+        ]
+        out = [helper.make_tensor_value_info("r", TensorProto.FLOAT, [1, 4, 8, 8])]
+        inp = [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 4, 8, 8])]
+        g = helper.make_graph(nodes, "g", inp, out, initializer=inits)
+        m = helper.make_model(g, opset_imports=[helper.make_opsetid("", 13)])
+        ops = [n.op_type for n in pm.normalize(m).graph.node]
+        self.assertEqual(ops, ["Split", "Resize"])
+
+
 @unittest.skipUnless(HAVE_ONNX, "needs onnx")
 class TestSliceBounds(unittest.TestCase):
     """Slice bounds follow ONNX semantics or are refused; never planned as literal."""
