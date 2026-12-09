@@ -24,6 +24,24 @@ Differences from the XDNA2 report: the client is a protocol stand-in
 architecture and compute; only the final 1x1 head convolutions differ in
 channel count, and both pad to one 128-wide NPU tile).
 
+## Results (paired with the XDNA2 report)
+
+Same columns as [YOLOV9-320-SCALING.md](YOLOV9-320-SCALING.md); XDNA2 values in
+brackets. XDNA1 weights are dbro's 18-class export, not the 80-class
+WongKinYiu export, so rows are not like-for-like.
+
+| Var | Compile s | .rai MB | ZMQ p50 / p95 / p99 (ms) | Sustained req/s | Person top | Frigate events | Result |
+|---|---|---|---|---|---|---|---|
+| T | 8.9 [434.0] | 6.4 [7.2] | 25.54 / 27.78 / 29.49 [7.37] | 38.0 [134.0] | 0.554 | not run | measured |
+| S | 9.6-10.0 [547.4] | 15.7 [17.1] | 36.89 / 39.39 / 42.45 [8.98] | 26.2-26.6 [110.3] | 0.914 | not run | measured |
+| M | - | - | - | - | - | - | **not run on hardware** (planner + CPU executor, synthetic only) |
+| C | - | - | - | - | - | - | **not run on hardware** |
+| E | - | - | - | - | - | - | **not run on hardware** |
+| 640 (all) | - | - | - | - | - | - | **not run on hardware** |
+
+Frigate: stock 0.18.3 ran S-320 as a third detector for ~6 min (2149/2149
+completed); no 0.18.0 replay (walk2) and no T/M/C/E Frigate runs.
+
 ## Host and runtime
 
 ```text
@@ -64,38 +82,14 @@ Both from [dbro/frigate-detector-edgetpu-yolo9](https://github.com/dbro/frigate-
 | YOLOv9-S 320 (run 2) | 10.0 s | 1869 MiB (27 procs) | 15.7 | 37.25 / 40.46 / 42.93 | 26.2 | 4.9 | 0.914 | none |
 | YOLOv9-T 320 | 8.9 s | 2183 MiB (45 procs) | 6.4 | 25.54 / 27.78 / 29.49 | 38.0 | 4.1 | 0.554 | none |
 
-### Baseline (before cleanup/optimization commits: `m=128`, ORT head decode, `N=128`-padded 3x3)
+Before the host-pass/epilogue optimizations S-320 was 40.6-42.0 ms p50
+(23.5-24.3 req/s, 7.3-8.2 core-ms/req, 25.0 MB `.rai`); five cold runs, all
+person checks 0.914 (ONNX Runtime fp32: 0.913).
 
-Five complete cold-compile + benchmark runs on YOLOv9-S 320 (the first used a frame with
-no detectable object, so it has no person check; run 5 was in a fresh container image, a
-fresh venv and an empty work directory):
-
-| Run | Cold prepare | Peak RSS (compile tree) | .rai MB | ZMQ p50 / p95 / p99 (ms) | Sustained req/s | Sidecar CPU (core-ms/req) | Person top | Errors |
-|---|---|---|---|---|---|---|---|---|
-| 1 | n/m (11 s in a separate run) | n/m | 25.0 | 41.96 / 45.30 / 48.48 | 23.5 | 8.2 | n/a | none |
-| 2 | 9.5 s | 1409 MiB | 25.0 | 41.59 / 44.73 / 47.69 | 23.7 | 8.0 | 0.914 | none |
-| 3 | 10.1 s | 1412 MiB | 25.0 | 41.33 / 44.64 / 46.91 | 23.8 | 7.8 | 0.914 | none |
-| 4 | 9.5 s | 1413 MiB | 25.0 | 40.62 / 42.79 / 44.36 | 24.3 | 7.3 | 0.914 | none |
-| 5 | 10.5 s | 1968 MiB (50 processes) | 25.0 | 41.27 / 44.11 / 48.12 | 23.9 | 7.8 | 0.914 | none |
-
-* **YOLOv9-S 320 improved from 40.6-42.0 ms p50 (23.5-24.3 req/s, 7.3-8.2 core-ms CPU) to
-  36.9-37.3 ms p50 (26.2-26.6 req/s, 4.6-4.9 core-ms CPU)** while shrinking `.rai` size
-  from 25.0 MB to 15.7 MB. An A/B comparison on `4x1` independent columns confirmed `m=64`
-  (p50 36.89-37.25 ms, segment medians sum 33.25 ms) outperforms `m=128` (p50 42.80 ms,
-  segment medians sum 39.45 ms) by ~5.9 ms due to better column utilization on smaller
-  spatial stages.
-* **YOLOv9-T 320 measures 25.54 ms p50 (38.0 req/s, 4.1 core-ms CPU)**, `6.4 MB` `.rai`,
-  `8.9 s` cold prepare, segment medians sum `22.52 ms`.
-* On YOLOv9-S 320, XDNA1 is about 4.1x slower per request than Strix Halo XDNA2 (8.98 ms
-  p50 / 110.3 req/s). The two paths differ in hardware and in software (this backend is
-  hand-written bf16 kernels on 16 compute tiles, 4 columns x 4 rows; the XDNA2 path uses
-  AMD's compiler stack), so the comparison is not decomposed further here.
-* **Cold prepare ~9-10 s** (the XDNA2 reports: 7-16 minutes), peak summed RSS of the
-  compile process tree 1.9-2.2 GiB. Compile runs on the CPU only and never opens the NPU.
-* "Person top" on S-320 is the highest score of class 0 on COCO val crop
-  `000000002685.jpg` (ONNX Runtime fp32 gives 0.913 on S-320).
-* The maximum single request was ~157-184 ms in every run: always the first request after
-  the idle window (autosuspend).
+* XDNA1 is ~4.1x slower than Strix Halo XDNA2 on S-320 (8.98 ms, 110.3 req/s);
+  different hardware and software stack, not decomposed further.
+* Cold prepare ~9-10 s (XDNA2: 7-16 min); compile is CPU-only.
+* Max single request 157-184 ms: always the first after the idle window.
 
 ### Accuracy against ONNX Runtime fp32
 
@@ -160,75 +154,6 @@ unused; every request gets the 25 s operation deadline).
   retires the old worker before the new one starts (an explicit swap, never a
   hot swap).
 
-## Observation record (compatibility-matrix format)
-
-`docs/COMPATIBILITY.md` is the maintainers' curated matrix and is not edited
-here. This record is in its format so a maintainer can promote it if they wish
-(runtime ID and observation ID would be assigned there).
-
-```text
-Observation ID: (to be assigned)
-Evidence class: project-observed (agent-run on the project owner's host)
-
-Hardware
-  CPU/APU:          Ryzen 9 7940HS (Phoenix, XDNA1)
-  NPU PCI ID:       1022:1502
-  NPU revision:     0x00
-  Subsystem ID:     1f4c:b002
-  board:            Venus series, F7BSC (DMI)
-
-BIOS
-  BIOS:             AMI 1.09 (2023-11-20)
-  AMD PI / AGESA:   not captured
-
-uname -a:           Linux 7.0.14-30-pve #1 SMP PREEMPT_DYNAMIC PMX
-                    7.0.14-30 (2026-11-16T21:55Z) x86_64
-amdxdna srcversion: 164AA59DE545F6F8216470A
-amdxdna vermagic:   not recorded
-NPU firmware:       1.5.5.391
-
-power/control
-  control:           auto
-  runtime_status:    suspended when idle
-  autosuspend_delay_ms: 5000
-
-Runtime:            R-002 as defined above (XDNA1 backend, development
-                    container, run from source; no image published)
-frigate-xdna
-  version:           development build of the xdna1-bringup branch
-                     (0.1.0.dev0)
-
-Model
-  family/variant:   YOLOv9-S fine-tuned (dbro, 18 classes), source sha256
-                    50a97658a7522187260f4f9f8ab71b0db2eecea23f6111127492b62b524b3bd7
-  resolution:       320
-
-Test/workload
-  client:            a stand-in speaking Frigate's ZMQ wire contract
-                     (tools/xdna1/frigate_client.py, bench_sidecar.py);
-                     NOT stock Frigate
-  protocol:          cold prepare; known-crop person check; N=300 +
-                     20 warmup sequential fixed-tensor requests, 4 runs
-  results:           p50 40.6-42.0 ms, p95 42.8-45.3, p99 44.4-48.5;
-                     23.5-24.3 req/s; cold prepare 9.5-10.5 s; compile
-                     tree peak RSS 1.4-2.0 GiB; sidecar CPU 7.3-8.2
-                     core-ms/request; person top 0.914 (ONNX Runtime
-                     fp32: 0.913)
-  correctness:       52/52 reference detections matched over two
-                     connections; counters accepted 50 / success 50 /
-                     zero 0 / rejected 0 / timeout 0
-  concurrent GPU:    none
-
-Result
-  outcome:           LIMITED
-  reset reason:      none; no faults, no inhibition, xrt-smi healthy
-                     after every run
-  notes:             first request after more than ~5 s idle costs
-                     125-145 ms extra (runtime autosuspend). One model,
-                     no stock Frigate, no soak beyond 4 x 320 requests
-                     through the sidecar.
-```
-
-Reproduce: `tools/xdna1/e2e_bench.sh` inside the development container
-(`docs/XDNA1.md`); raw per-layer and per-segment measurements and every design
-decision are in [XDNA1-FEASIBILITY.md](XDNA1-FEASIBILITY.md).
+Reproduce: `tools/xdna1/e2e_bench.sh` in the development container
+([XDNA1.md](XDNA1.md)). Bring-up measurements: branch `xdna1-bringup-backup`,
+`docs/XDNA1-FEASIBILITY.md`.

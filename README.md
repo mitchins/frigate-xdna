@@ -13,9 +13,8 @@ motion and resizing still happen on your CPU/GPU as Frigate configures.
 - No AMD SDK or manual XDNA compilation
 
 Tested on Ryzen AI Max 300 (Strix Halo) with Frigate 0.18. Other XDNA2
-chips are untested. Power draw has not been measured on XDNA2. **XDNA1
-(Ryzen 7040/8040, Phoenix / Hawk Point) is experimental, runs through a
-separate backend and is much slower; see [XDNA1](#xdna1-experimental).**
+chips are untested. Power draw has not been measured. XDNA1 (Ryzen
+7040/8040) is supported through a [separate backend](#xdna1).
 
 ## Requirements
 
@@ -207,47 +206,21 @@ use it when your aggregate detection demand fits that budget. E works, but it's 
 - [Compatibility](docs/COMPATIBILITY.md): observed working/failing host stacks, and how to report yours
 - [Development](docs/DEVELOPMENT.md): `make test` runs without an NPU, SDK or key
 
-## XDNA1 (experimental)
+## XDNA1
 
-Ryzen AI 7040 / 8040 (Phoenix / Hawk Point, PCI `1022:1502`) has a separate
-open backend, selected with `FXDNA_BACKEND=xdna1`. It needs no AMD vendor
-payload and no DKMS module: the host's in-kernel `amdxdna` driver, the
-distribution's XRT userspace and the open mlir-aie / Peano toolchain are
-enough. It is hand-written bf16 kernels with fp32 accumulation, not AMD's
-compiler stack, so it is narrower than the path above.
+Ryzen AI 7040 / 8040 (Phoenix / Hawk Point) runs through a separate open
+backend: `FXDNA_BACKEND=xdna1`. No AMD vendor payload, no DKMS module.
 
-YOLOv9 320, same protocol as [the XDNA2 scaling report](docs/YOLOV9-320-SCALING.md)
-(sequential, N=300 after 20 warmups, one fixed tensor over ZMQ):
+| YOLOv9-S 320 | XDNA2 (Strix Halo) | XDNA1 (7940HS) |
+|---|---:|---:|
+| p50 / p95 | 8.98 / 9.66 ms | 37 / 40 ms |
+| Sustained req/s | 110.3 | 26.2-26.6 |
+| Cold compile | 547 s | ~10 s |
 
-| | XDNA2, Strix Halo (S-320) | XDNA1, Ryzen 9 7940HS (S-320) | XDNA1, Ryzen 9 7940HS (T-320) |
-|---|---:|---:|---:|
-| ZMQ p50 / p95 / p99 | 8.98 / 9.66 / 10.38 ms | 36.9-37.3 / 39.4-40.5 / 42.5-42.9 ms | 25.54 / 27.78 / 29.49 ms |
-| Sustained requests/s | 110.3 | 26.2-26.6 | 38.0 |
-| Cold compile | 547 s | 9.6-10.0 s | 8.9 s |
-| Peak RSS while compiling | 1.88 GiB | 1.9-2.0 GiB | 2.1 GiB |
-| `.rai` size | 17.1 MB | 15.7 MB | 6.4 MB |
-| Sidecar CPU per request | not measured | 4.6-4.9 core-ms | 4.1 core-ms |
-| Power over idle | not measured | +0.6 to +3.0 W (noisy sensor) | +1.8 W (noisy sensor) |
-
-XDNA1 is about 4.1x slower on S-320 than XDNA2. For comparison on the
-XDNA1 host's CPU (YOLOv9-S 320), ONNX Runtime needs 46 core-ms per frame on one thread
-(46 ms) or 63 core-ms on four threads (20 ms), and draws +11.5 W / +20.5 W over
-idle flat out against ~+1-4 W for the NPU path, so the case for it is a
-free NPU that takes detection off the CPU and GPU at 26-38 detections
-per second, not peak speed. Accuracy against ONNX Runtime fp32 on 50 frames:
-46/46 reference detections matched (IoU mean 0.997) on S-320 and 28/28 matched
-(IoU mean 0.996) on T-320.
-
-What these numbers are not: two models (dbro's 18-class YOLOv9-S and YOLOv9-T 320,
-not the 80-class export above), one host, a protocol stand-in client rather than stock
-Frigate, and no long soak. YOLOv9 M/C/E operators and 640x640 / arbitrary class counts
-are implemented and verified in the planner + CPU executor on synthetic graphs only
-(not hardware-tested), and graphs outside the supported operator set fail `prepare`.
-The first request after the NPU has been idle for more than about 5 s (runtime
-autosuspend) takes roughly 150-185 ms instead of 25-37 ms. Power came from the
-whole-APU sensor on a busy host; power on the Radeon 780M running the same model was
-not measured. Details, method, caveats and how to reproduce:
-[docs/YOLOV9-320-XDNA1.md](docs/YOLOV9-320-XDNA1.md) and [docs/XDNA1.md](docs/XDNA1.md).
+Tested with stock Frigate 0.18.3 (~6 min live, 2149/2149 completed); table
+from a protocol client, two 18-class models, one host. Setup, appliance image and caveats:
+[docs/XDNA1.md](docs/XDNA1.md); measurements:
+[docs/YOLOV9-320-XDNA1.md](docs/YOLOV9-320-XDNA1.md).
 
 ## License
 

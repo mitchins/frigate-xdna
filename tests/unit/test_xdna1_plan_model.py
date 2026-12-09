@@ -722,5 +722,91 @@ class TestPlanModelReal(unittest.TestCase):
         self.assertGreaterEqual(len(P.segments), 1)
 
 
+@unittest.skipUnless(HAVE_ONNX, "needs onnx")
+class TestSliceBounds(unittest.TestCase):
+    """Slice bounds follow ONNX semantics or are refused; never planned as literal."""
+
+    INT64_MAX = 2**63 - 1
+
+    def _model(self, start, end, steps=None):
+        from frigate_xdna.backends.xdna1 import plan_model  # noqa: F401
+
+        m = _tiny_model()
+        by_name = {i.name: i for i in m.graph.initializer}
+        by_name["st1"].CopyFrom(numpy_helper.from_array(
+            np.array([start], np.int64), "st1"))
+        by_name["en1"].CopyFrom(numpy_helper.from_array(
+            np.array([end], np.int64), "en1"))
+        if steps is not None:
+            m.graph.initializer.append(numpy_helper.from_array(
+                np.array([steps], np.int64), "stp1"))
+            node = next(n for n in m.graph.node if n.name == "/m/model.0/Slice1")
+            node.input.append("stp1")
+        return m
+
+    def test_to_the_end_encoding_plans_like_the_explicit_end(self):
+        from frigate_xdna.backends.xdna1 import plan_model
+
+        want = plan_model.build(self._model(32, 64), 128).slots["s1"]
+        for start, end in ((32, self.INT64_MAX), (-32, self.INT64_MAX), (-32, 64)):
+            got = plan_model.build(self._model(start, end), 128).slots["s1"]
+            self.assertEqual((got.C, got.c0, got.li), (want.C, want.c0, want.li))
+
+    def test_unrepresentable_slices_are_refused(self):
+        from frigate_xdna.backends.xdna1 import plan_model
+
+        for start, end, steps in (
+            (32, 64, 2),  # strided
+            (40, 40, None),  # empty
+            (48, 16, None),  # inverted
+            (100, self.INT64_MAX, None),  # starts past the end
+        ):
+            with self.assertRaises(plan_model.PlanError, msg=(start, end, steps)):
+                plan_model.build(self._model(start, end, steps), 128)
+
+
+@unittest.skipUnless(HAVE_ONNX, "needs onnx")
+class TestArtifactBounds(unittest.TestCase):
+    def _plan_dict(self):
+        from frigate_xdna.backends.xdna1 import plan_io, plan_model
+
+        P = plan_model.build(_tiny_model(), 128)
+        return plan_io.runtime_plan(P, P.head_tensors)
+
+    def test_valid_plan_loads(self):
+        from frigate_xdna.backends.xdna1 import plan_io
+
+        P = plan_io.load_runtime_plan(self._plan_dict())
+        self.assertGreater(len(P.regions), 0)
+
+    def test_region_outside_the_arena_is_refused(self):
+        import json
+
+        from frigate_xdna.backends.xdna1 import plan_io
+
+        for field, value in (("base", 1 << 40), ("base", -1), ("pitch", 0)):
+            d = json.loads(json.dumps(self._plan_dict()))
+            name = next(iter(d["regions"]))
+            d["regions"][name][field] = value
+            with self.assertRaises(ValueError, msg=(field, value)):
+                plan_io.load_runtime_plan(d)
+
+    def test_too_many_members_are_refused(self):
+        import io
+        import tarfile
+        import tempfile
+
+        from frigate_xdna.backends.xdna1 import plan_io
+
+        path = os.path.join(tempfile.mkdtemp(), "m.rai")
+        with tarfile.open(path, "w") as tf:
+            for i in range(plan_io.MAX_MEMBERS + 2):
+                ti = tarfile.TarInfo(f"seg{i}_{i + 1}.bin")
+                ti.size = 1
+                tf.addfile(ti, io.BytesIO(b"x"))
+        with self.assertRaises(ValueError):
+            plan_io.read(path)
+
+
 if __name__ == "__main__":
     unittest.main()

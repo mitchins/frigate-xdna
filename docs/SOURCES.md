@@ -121,7 +121,7 @@ run time, not stored in this repository.
 Observed, not documented by a vendor source: the 5 s runtime autosuspend and
 its resume cost, the single hardware-context limit, shim DMA buffer-descriptor
 limits and the memlock requirement are measurements on the O-005 host and are
-recorded with their evidence in `docs/XDNA1-FEASIBILITY.md`.
+recorded in `docs/XDNA1.md` (raw bring-up notes: branch `xdna1-bringup-backup`, `docs/XDNA1-FEASIBILITY.md`).
 
 ## Local experimental evidence (supplied by the user)
 

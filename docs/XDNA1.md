@@ -1,13 +1,16 @@
-# AMD XDNA1 NPU (experimental)
+# AMD XDNA1 NPU
 
-Status: **experimental, run from source.** Two models are verified end to end on one
-host (Ryzen 9 7940HS): YOLOv9-S 320 (cold prepare ~10 s, ~37 ms per request,
-~26 requests/s, ~4.6-4.9 core-ms CPU/req) and YOLOv9-T 320 (cold prepare ~9 s,
-~25.5 ms per request, ~38 requests/s, ~4.1 core-ms CPU/req). There is **no
-published image yet** and it has **not been run with stock Frigate**, only with a
-client that speaks Frigate's ZMQ wire contract. Numbers, method and caveats:
-[YOLOV9-320-XDNA1.md](YOLOV9-320-XDNA1.md); every engineering decision and
-measurement: [XDNA1-FEASIBILITY.md](XDNA1-FEASIBILITY.md).
+Status: **tested against stock Frigate 0.18.3; appliance image is a local build, not published.**
+Two models verified on one host (Ryzen 9 7940HS):
+
+| Model | Cold prepare | p50 | Req/s | CPU core-ms/req |
+|---|---:|---:|---:|---:|
+| YOLOv9-S 320 | ~10 s | ~37 ms | ~26 | 4.6-4.9 |
+| YOLOv9-T 320 | ~9 s | ~25.5 ms | ~38 | 4.1 |
+
+Benchmark numbers come from a client speaking Frigate's ZMQ wire contract;
+method and caveats: [YOLOV9-320-XDNA1.md](YOLOV9-320-XDNA1.md). Bring-up notes:
+branch `xdna1-bringup-backup`, `docs/XDNA1-FEASIBILITY.md`.
 
 XDNA1 is about 4.1x slower on S-320 than XDNA2. Its case is a free NPU that
 takes detection off the CPU and GPU at moderate rates, not peak speed. Frigate
@@ -159,7 +162,7 @@ python3 -m frigate_xdna health --ready                                  # exit 0
 | `FXDNA_BACKEND` | unset (vendor backend) | `xdna1` selects this backend |
 | `FXDNA_XDNA1_PYTHON` | the running interpreter | interpreter that has mlir-aie, llvm-aie, onnx (compile only) |
 | `FXDNA_XDNA1_TOOLS` | `src/frigate_xdna/backends/xdna1` (package) | directory holding the worker launcher; a dir with its own compile_model.py overrides the compiler entry |
-| `HOSTPASS_LIB`, `HOSTPASS_BUILD` | packaged `libhostpass.so` | Dev/test only: they apply to in-process use (tests, `eval_native_hw.py`), **not** to the worker, whose environment is minimal (no `HOME`, no `HOSTPASS_*`) and which only finds the packaged library (`make build-hostpass`) or, failing that, builds under the passwd home's `~/.cache/frigate-xdna`. The library, and its directory, must be owned by the user or root and not group/world-writable. No gcc is needed at runtime once `make build-hostpass` has run; neither the image nor the e2e scripts run it yet. |
+| `HOSTPASS_LIB`, `HOSTPASS_BUILD` | packaged `libhostpass.so` | Dev/test only: they apply to in-process use (tests, `eval_native_hw.py`), **not** to the worker, whose environment is minimal (no `HOME`, no `HOSTPASS_*`) and which only finds the packaged library (`make build-hostpass`, shipped beside the module by the image; not in the wheel) or, failing that, builds under the passwd home's `~/.cache/frigate-xdna`. The library, and its directory, must be owned by the user or root and not group/world-writable. No gcc is needed at runtime once `make build-hostpass` has run; neither the image nor the e2e scripts run it yet. |
 | `FXDNA_XDNA1_JOBS` | 4 | parallel instruction-stream builds |
 | `FXDNA_XDNA1_LIBS`, `FXDNA_XDNA1_XRT_ROOT` | `/usr/lib/x86_64-linux-gnu`, `/usr` | XRT locations for the worker child |
 
@@ -200,6 +203,60 @@ The scripts read `MODELS` (`/models`), `IMAGES` (`/images`), `WORK` (`/work`), `
 (`/work/venv`) and `MODEL_NAME` (`yolov9-s-v22-best_320`) from the environment. The check
 images are any COCO-style `*.jpg`; `e2e_bench.sh` also needs a frame with a person
 (`BENCH_IMAGE`). Hardware-free tests run on the host with `make test`.
+
+## Appliance image (`packaging/xdna1/Containerfile.appliance`)
+
+The whole XDNA1 service in one image, structured like the vendor image (`packaging/Dockerfile`):
+non-root user `10001`, `fxdna` as entrypoint with `serve` as the default command, `/data` volume,
+licence notices under `/opt/fxdna/legal/` (`THIRD_PARTY_NOTICES.md` and `licenses/`: the image
+redistributes the mlir-aie-derived kernels and the `mlir_aie` / `llvm-aie` wheels).
+
+* Builder stage: compiles `libhostpass.so`, builds the wheel and **fails unless the wheel contains the
+  C source, sigtables, kernel source and an executable launcher, and no `.so`** (the `.so` is
+  x86-64-v3 specific, so it is installed beside the module by the runtime stage, root-owned `0755`).
+* Runtime stage: no C compiler; two separate venvs, both installed with `pip --require-hashes` from
+  hash-pinned requirements (`requirements-serve.txt`, `requirements-compile.txt`: every wheel's
+  sha256 from the reviewed build, so a re-uploaded nightly asset fails the build; regenerate and
+  re-review to change a version):
+  `/opt/fxdna/venv` (serving: numpy, onnxruntime, pyzmq; `--system-site-packages` for pyxrt from
+  `python3-xrt`; `python.path` beside the launcher) and `/opt/fxdna/compile-venv` (`mlir_aie`,
+  `llvm-aie`, onnx, numpy; no onnxruntime). `FXDNA_XDNA1_PYTHON` points at the compile venv.
+
+```bash
+# build (repository root); builds locally, publishes nothing
+podman build -f packaging/xdna1/Containerfile.appliance -t xdna-appliance .
+
+# run with the NPU; the port is published on loopback only (use -p 5555:5555 to expose it to Frigate
+# on another host; there is no authentication on the endpoint). FXDNA_OFFLINE=true is needed for
+# local:// refs (no Frigate+ download).
+podman run -d --name fxdna --device /dev/accel/accel0 --group-add keep-groups --ulimit memlock=-1 \
+  -e FXDNA_OFFLINE=true -v <data>:/data:U -v <models>:/models:ro -p 127.0.0.1:5555:5555 xdna-appliance
+# (:U lets the image's non-root user 10001 write the data volume under rootless podman)
+
+# prepare (compiles inside the image), activate (the worker LOAD), readiness gate
+podman exec fxdna fxdna prepare local://<model> --wait
+podman exec fxdna fxdna activate local://<model> --wait --timeout 90
+podman exec fxdna fxdna health --ready          # exit 0 only while serving
+
+podman stop -t 60 fxdna                         # graceful; do not kill -9 a worker that holds the NPU
+```
+
+Smoke-tested 2026-12-08 on one Phoenix host (not accuracy, soak or benchmark results):
+
+| Test | Result |
+|---|---|
+| Appliance flow, non-root, 20 real images | `health --ready` 0; 6/6 detections match ONNX Runtime; 20/20 success, 0 rejected/timeout; p50 ~38 ms |
+| Stock Frigate 0.18.3 as a third `zmq` detector, ~6 min, 8 cameras | 2149/2149 completed; 0 rejected/timeout/late; no inhibition |
+
+Frigate can also upload the model over ZMQ (handshake), which prepares and
+loads it without `prepare`/`activate`. Without the device node `serve`
+refuses to start (no fake readiness).
+
+### Known gaps
+
+* No run on Frigate 0.18.0; `make test-frigate-e2e` is unimplemented.
+* `mlir_aie` / `llvm-aie` come from nightly wheel indexes: sha256-pinned, but old builds can disappear.
+* Kernel log checked by hand by the host owner (nothing XDNA-related), not captured.
 
 ## Decode semantics across backends
 
