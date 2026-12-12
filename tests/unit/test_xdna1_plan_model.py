@@ -866,6 +866,131 @@ class TestOpsetTwelveForms(unittest.TestCase):
         self.assertEqual(len(P1.steps), len(P0.steps))
 
 
+@unittest.skipUnless(HAVE_ONNX, "needs onnx")
+class TestEqualSplit(unittest.TestCase):
+    """Split-13/18 equal form: no `split` input and no opset-12
+    attribute, so the axis dimension is chunked by output count
+    (the form onnxsim/PyTorch exports emit; issue #43)."""
+
+    def _node(self, dim_outputs, axis=1, num_outputs=None):
+        return helper.make_node(
+            "Split", ["x"], [f"y{i}" for i in range(dim_outputs)],
+            axis=axis, num_outputs=num_outputs, name="/sp")
+
+    def test_sizes_match_onnxruntime_semantics(self):
+        # Ground truth from onnxruntime 1.32 (Split num_outputs form):
+        # every output except the last gets ceil(dim/N); the last gets
+        # the remainder — 10/3 -> [4,4,2], 7/3 -> [3,3,1], 6/4 -> [2,2,2,0].
+        from frigate_xdna.backends.xdna1 import plan_model as pm
+
+        for dim, count, want in ((10, 3, [4, 4, 2]), (7, 3, [3, 3, 1]),
+                                 (8, 4, [2, 2, 2, 2]), (10, 2, [5, 5]),
+                                 (8, 2, [4, 4])):
+            node = self._node(count, num_outputs=count)
+            self.assertEqual(pm._equal_split_sizes(node, dim), want,
+                             (dim, count))
+
+    def test_remainder_that_empties_the_last_output_is_refused(self):
+        # 6/4 -> [2,2,2,0]: an empty channel slot cannot be planned.
+        from frigate_xdna.backends.xdna1 import plan_model as pm
+
+        with self.assertRaises(pm.PlanError):
+            pm._equal_split_sizes(self._node(4, num_outputs=4), 6)
+
+    def test_non_channel_axis_is_refused(self):
+        from frigate_xdna.backends.xdna1 import plan_model as pm
+
+        for axis in (0, 2, None):
+            with self.assertRaises(pm.PlanError, msg=f"axis={axis}"):
+                pm._equal_split_sizes(self._node(2, axis=axis or 0), 8)
+
+    def test_num_outputs_mismatch_is_refused(self):
+        from frigate_xdna.backends.xdna1 import plan_model as pm
+
+        with self.assertRaises(pm.PlanError):
+            pm._equal_split_sizes(self._node(2, num_outputs=3), 8)
+
+    def test_equal_form_plans_like_the_sized_form(self):
+        # Same plan when the equal form replaces an all-equal sized
+        # Split: identical step list, identical slot key set, and
+        # identical channel slots (C, c0, li) for every former split
+        # output that is slot-tracked; the DFL head is still found.
+        from frigate_xdna.backends.xdna1 import make_artifact
+        from frigate_xdna.backends.xdna1 import plan_model as pm
+
+        base = _yolov9_mc_adown_model()
+        m = onnx.ModelProto()
+        m.CopyFrom(base)
+        g = m.graph
+        inits = {i.name: i for i in g.initializer}
+        converted = []
+        for n in g.node:
+            if (n.op_type == "Split" and len(n.input) > 1
+                    and n.input[1] in inits):
+                sizes = [int(v) for v in
+                         numpy_helper.to_array(inits[n.input[1]])]
+                if len(set(sizes)) != 1:
+                    continue  # only all-equal sizes can become the equal form
+                del n.input[1:]
+                n.attribute.append(helper.make_attribute(
+                    "num_outputs", len(n.output)))
+                converted.extend(n.output)
+        if not converted:
+            self.skipTest("model has no all-equal sized Split")
+        P0 = pm.build(shape_inference.infer_shapes(base))
+        P1 = pm.build(shape_inference.infer_shapes(m))
+        self.assertEqual(len(P1.steps), len(P0.steps))
+        self.assertEqual(sorted(P1.slots), sorted(P0.slots))
+        compared = 0
+        for out in converted:
+            if out not in P0.slots:
+                continue  # head-region tensors are not channel slots
+            self.assertEqual(
+                (P1.slots[out].C, P1.slots[out].c0, P1.slots[out].li),
+                (P0.slots[out].C, P0.slots[out].c0, P0.slots[out].li), out)
+            compared += 1
+        self.assertGreater(compared, 0)
+        self.assertIsNotNone(
+            make_artifact.detect_dfl_head(m, P1, P1.head_tensors))
+
+    def test_uneven_equal_split_channel_slots(self):
+        # A 10-channel tensor split 3 ways: slot sizes [4, 4, 2] as
+        # contiguous views of the source region (the ORT/ceil
+        # semantics carried into the plan, not just the size table).
+        from frigate_xdna.backends.xdna1 import plan_model as pm
+
+        rng = np.random.default_rng(3)
+        inits, nodes = [], []
+        y = _conv_node(inits, nodes, "cv1", "images", 3, 10, 3, 2, rng=rng)
+        nodes.append(self._node(3, num_outputs=3))
+        nodes[-1].input[0] = y
+        nodes.append(helper.make_node("Concat", ["y0", "y1", "y2"], ["cat"],
+                                      axis=1, name="/cat"))
+        out = _conv_node(inits, nodes, "cv4", "cat", 10, 18, 1,
+                         silu=False, rng=rng)
+        g = helper.make_graph(
+            nodes, "uneven",
+            [helper.make_tensor_value_info("images", TensorProto.FLOAT,
+                                           [1, 3, 320, 320])],
+            [helper.make_tensor_value_info(out, TensorProto.FLOAT, None)],
+            inits)
+        m = shape_inference.infer_shapes(
+            helper.make_model(g, opset_imports=[helper.make_opsetid("", 18)]))
+        P = pm.build(m)
+        self.assertEqual([P.slots[t].C for t in ("y0", "y1", "y2")],
+                         [4, 4, 2])
+        for t, start in (("y0", 0), ("y1", 4), ("y2", 8)):
+            sl = P.slots[t]
+            live = [(i, v) for i, v in enumerate(sl.li) if v != -1]
+            # the split's channels occupy exactly the source window
+            # [start, start + C) of the 32-aligned region, remapped
+            # to 0..C-1: [0:4], [4:8], [8:10]
+            self.assertEqual([i for i, _ in live],
+                             list(range(start, start + sl.C)), t)
+            self.assertEqual([v for _, v in live], list(range(sl.C)), t)
+        self.assertEqual(P.slots["cat"].C, 10)
+
+
 @unittest.skipUnless(HAVE_ONNX, "onnx not installed")
 class TestSiblingViewOverlap(unittest.TestCase):
     """Neighbouring unaligned Split windows share only zero-weight padding."""
