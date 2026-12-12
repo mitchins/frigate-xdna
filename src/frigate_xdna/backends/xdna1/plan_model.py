@@ -404,6 +404,44 @@ def _slice_bounds(n, init):
     return int(init[n.input[1]][0]), int(init[n.input[2]][0])
 
 
+def _equal_split_sizes(n, dim: int) -> list[int]:
+    """Sizes of the Split-13/18 equal form: no `split` input and no
+    opset-12 `split` attribute, so the axis dimension is chunked by
+    output count.
+
+    Reference semantics (verified against onnxruntime 1.32, matching
+    torch.chunk): every output except the last gets ceil(dim / N);
+    the last gets the remainder. E.g. dim=10, N=3 -> [4, 4, 2];
+    dim=6, N=4 -> [2, 2, 2, 0]. A non-positive last output is
+    refused (the planner cannot model an empty channel slot).
+    """
+    name = n.name or "Split"
+    axis = _attr(n, "axis", 0)
+    if axis != 1:
+        raise PlanError(
+            f"Split {name}: only channel-axis (axis=1) equal splits are "
+            f"planned, got axis={axis}")
+    declared = len(n.output)
+    num_outputs = _attr(n, "num_outputs")
+    if num_outputs is not None and num_outputs != declared:
+        raise PlanError(
+            f"Split {name}: num_outputs={num_outputs} does not match "
+            f"{declared} declared outputs")
+    if declared < 1:
+        raise PlanError(f"Split {name}: no outputs")
+    if dim < 1:
+        raise PlanError(f"Split {name}: cannot split {dim} channels")
+    base = -(-dim // declared)  # ceil(dim / N)
+    last = dim - base * (declared - 1)
+    if last < 1:
+        raise PlanError(
+            f"Split {name}: splitting {dim} channels into {declared} "
+            f"outputs would empty the last one")
+    sizes = [base] * declared
+    sizes[-1] = last
+    return sizes
+
+
 def _attr(n, name, default=None):
     for a in n.attribute:
         if a.name == name:
@@ -708,7 +746,7 @@ def build(model, m=DEFAULT_TILE_M):
                 elif _attr(n, "split") is not None:
                     sizes = [int(v) for v in _attr(n, "split")]  # opset <= 12
                 else:
-                    raise PlanError(f"Split {n.name}: needs constant split sizes")
+                    sizes = _equal_split_sizes(n, slots[n.input[0]].C)
                 acc = 0
                 parts = []
                 for o, sz in zip(n.output, sizes):
