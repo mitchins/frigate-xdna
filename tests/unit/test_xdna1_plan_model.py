@@ -890,25 +890,22 @@ class TestEqualSplit(unittest.TestCase):
             self.assertEqual(pm._equal_split_sizes(node, dim), want,
                              (dim, count))
 
+    def _refused(self, node, dim):
+        from frigate_xdna.backends.xdna1 import plan_model as pm
+
+        with self.assertRaises(pm.PlanError):
+            pm._equal_split_sizes(node, dim)
+
     def test_remainder_that_empties_the_last_output_is_refused(self):
         # 6/4 -> [2,2,2,0]: an empty channel slot cannot be planned.
-        from frigate_xdna.backends.xdna1 import plan_model as pm
-
-        with self.assertRaises(pm.PlanError):
-            pm._equal_split_sizes(self._node(4, num_outputs=4), 6)
+        self._refused(self._node(4, num_outputs=4), 6)
 
     def test_non_channel_axis_is_refused(self):
-        from frigate_xdna.backends.xdna1 import plan_model as pm
-
-        for axis in (0, 2, None):
-            with self.assertRaises(pm.PlanError, msg=f"axis={axis}"):
-                pm._equal_split_sizes(self._node(2, axis=axis or 0), 8)
+        self._refused(self._node(2, axis=0), 8)
+        self._refused(self._node(2, axis=2), 8)
 
     def test_num_outputs_mismatch_is_refused(self):
-        from frigate_xdna.backends.xdna1 import plan_model as pm
-
-        with self.assertRaises(pm.PlanError):
-            pm._equal_split_sizes(self._node(2, num_outputs=3), 8)
+        self._refused(self._node(2, num_outputs=3), 8)
 
     def test_equal_form_plans_like_the_sized_form(self):
         # Same plan when the equal form replaces an all-equal sized
