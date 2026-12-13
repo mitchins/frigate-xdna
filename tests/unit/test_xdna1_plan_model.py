@@ -850,12 +850,16 @@ class TestOpsetTwelveForms(unittest.TestCase):
         n = helper.make_node("Resize", ["x", "", "sc"], ["y"])
         for factor in (1.0, 2.0):
             near = np.nextafter(np.float32(factor), np.float32(100.0))
-            init = {"sc": np.array([1, 1, near, near], np.float32)}
-            with self.assertRaises(pm.PlanError, msg=factor):
-                pm._resize_scale(n, init, {}, "r")
-            self.assertFalse(pm._is_identity_resize(n, init, {}), msg=factor)
+            for hw in ((near, near), (factor, near), (near, factor)):
+                init = {"sc": np.array([1, 1, *hw], np.float32)}
+                with self.assertRaises(pm.PlanError, msg=hw):
+                    pm._resize_scale(n, init, {}, "r")
+                self.assertFalse(pm._is_identity_resize(n, init, {}), msg=hw)
         init = {"sc": np.ones(4, np.float32)}
         self.assertTrue(pm._is_identity_resize(n, init, {}))
+        for shape in ((2, 2), (1, 4), (4, 1)):
+            init = {"sc": np.ones(shape, np.float32)}
+            self.assertFalse(pm._is_identity_resize(n, init, {}), msg=shape)
 
     def test_split_sizes_from_attribute_plan_like_the_input_form(self):
         from frigate_xdna.backends.xdna1 import plan_model as pm

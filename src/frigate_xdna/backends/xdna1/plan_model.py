@@ -255,10 +255,9 @@ def _is_identity_resize(n, init, shp):
     if sizes is not None and src and [int(v) for v in sizes] == src and all(src):
         return True
     scales = _optional_const(n, 2, init)
-    # exact comparison on purpose: a near-1 scale is not an identity
-    return scales is not None and np.array_equal(
-        np.asarray(scales).reshape(-1), np.ones(4)
-    )
+    # exact comparison on purpose: a near-1 scale is not an identity, and
+    # array_equal also rejects any shape but a flat four
+    return scales is not None and np.array_equal(scales, np.ones(4))
 
 
 def _identity_resize_aliases(g):
