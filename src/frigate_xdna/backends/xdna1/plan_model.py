@@ -246,13 +246,29 @@ def _optional_const(n, k, init):
     return init.get(n.input[k]) if len(n.input) > k and n.input[k] else None
 
 
+def _resize_has_nchw_axes(n):
+    """True when Resize targets the four NCHW axes in order."""
+    axes = _attr(n, "axes")
+    if axes is None:
+        return True
+    return [int(a) + 4 if -4 <= int(a) < 0 else int(a) for a in axes] == [0, 1, 2, 3]
+
+
 def _is_identity_resize(n, init, shp):
     """True for a nearest Resize whose output size equals its input size."""
     if any(a.name == "mode" and a.s != b"nearest" for a in n.attribute):
         return False
+    if not _resize_has_nchw_axes(n):
+        return False
     sizes = _optional_const(n, 3, init)
     src = shp.get(n.input[0])
-    if sizes is not None and src and [int(v) for v in sizes] == src and all(src):
+    if (
+        sizes is not None
+        and np.asarray(sizes).shape == (4,)
+        and src
+        and [int(v) for v in sizes] == src
+        and all(src)
+    ):
         return True
     scales = _optional_const(n, 2, init)
     # exact comparison on purpose: a near-1 scale is not an identity, and
@@ -676,7 +692,7 @@ _RESIZE_FACTORS = (1, 2, 4, 8, 16)
 
 
 def _factor_from_scales(scales):
-    if scales is None:
+    if scales is None or np.asarray(scales).shape != (4,):
         return None
     sv = [float(v) for v in scales]
     # exact list comparison on purpose: a near-integer scale is refused
@@ -687,7 +703,12 @@ def _factor_from_scales(scales):
 
 
 def _factor_from_sizes(sizes, in_shp):
-    if sizes is None or not in_shp or len(sizes) != 4 or len(in_shp) != 4:
+    if (
+        sizes is None
+        or not in_shp
+        or np.asarray(sizes).shape != (4,)
+        or len(in_shp) != 4
+    ):
         return None
     sz = [int(v) for v in sizes]
     if sz[:2] != list(in_shp[:2]) or sz[2] != sz[3] or sz[2] % in_shp[2]:
@@ -698,6 +719,8 @@ def _factor_from_sizes(sizes, in_shp):
 
 def _resize_scale(n, init, shapes, name):
     """Extract integer spatial scale factor (up to 16) for nearest Resize."""
+    if not _resize_has_nchw_axes(n):
+        raise PlanError(f"Resize {name}: only default NCHW axes are supported")
     factor = _factor_from_scales(_optional_const(n, 2, init))
     if factor is None:
         factor = _factor_from_sizes(_optional_const(n, 3, init), shapes.get(n.input[0]))

@@ -861,6 +861,60 @@ class TestOpsetTwelveForms(unittest.TestCase):
             init = {"sc": np.ones(shape, np.float32)}
             self.assertFalse(pm._is_identity_resize(n, init, {}), msg=shape)
 
+    def test_resize_axes_and_non_1d_scales_validation(self):
+        from frigate_xdna.backends.xdna1 import plan_model as pm
+
+        # Incompatible subset/reordered axes must neither drop as identity nor validate
+        bad_scales = {"sc": np.ones(4, np.float32)}
+        for axes in ([2, 3], [0, 1, 3, 2]):
+            n_axes = helper.make_node("Resize", ["x", "", "sc"], ["y"], axes=axes)
+            self.assertFalse(pm._is_identity_resize(n_axes, bad_scales, {}))
+            with self.assertRaises(pm.PlanError, msg=axes):
+                pm._resize_scale(n_axes, bad_scales, {}, "r")
+
+        n_two = helper.make_node("Resize", ["x", "", "sc"], ["y"], axes=[2, 3])
+        two_scales = {"sc": np.ones(2, np.float32)}
+        self.assertFalse(pm._is_identity_resize(n_two, two_scales, {}))
+        with self.assertRaises(pm.PlanError):
+            pm._resize_scale(n_two, two_scales, {}, "r")
+
+        n_sz = helper.make_node("Resize", ["x", "", "", "sz"], ["y"], axes=[2, 3])
+        sz_init = {"sz": np.array([1, 4, 8, 8], np.int64)}
+        self.assertFalse(pm._is_identity_resize(n_sz, sz_init, {"x": [1, 4, 8, 8]}))
+        with self.assertRaises(pm.PlanError):
+            pm._resize_scale(n_sz, sz_init, {"x": [1, 4, 8, 8]}, "r")
+
+        # normalize() must keep Resize with axes=[2, 3] instead of dropping it
+        sc_init = numpy_helper.from_array(np.ones(4, np.float32), "sc")
+        g = helper.make_graph(
+            [
+                helper.make_node(
+                    "Resize", ["x", "", "sc"], ["r"], mode="nearest", axes=[2, 3]
+                ),
+                helper.make_node("Relu", ["r"], ["y"]),
+            ],
+            "g",
+            [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 4, 8, 8])],
+            [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 4, 8, 8])],
+            [sc_init],
+        )
+        model = helper.make_model(g, opset_imports=[helper.make_opsetid("", 18)])
+        m = pm.normalize(model)
+        self.assertEqual([node.op_type for node in m.graph.node], ["Resize", "Relu"])
+
+        # Explicit full NCHW axes (positive or negative) work normally
+        for axes in ([0, 1, 2, 3], [-4, -3, -2, -1]):
+            n_ok = helper.make_node("Resize", ["x", "", "sc"], ["y"], axes=axes)
+            self.assertTrue(pm._is_identity_resize(n_ok, bad_scales, {}))
+            up_init = {"sc": np.array([1, 1, 2, 2], np.float32)}
+            self.assertEqual(pm._resize_scale(n_ok, up_init, {}, "r"), 2)
+
+        # Non-1D scales raise PlanError (never TypeError) in _resize_scale
+        n_plain = helper.make_node("Resize", ["x", "", "sc"], ["y"])
+        for vals in (np.ones((2, 2), np.float32), np.full((2, 2), 2.0, np.float32)):
+            with self.assertRaises(pm.PlanError):
+                pm._resize_scale(n_plain, {"sc": vals}, {}, "r")
+
     def test_split_sizes_from_attribute_plan_like_the_input_form(self):
         from frigate_xdna.backends.xdna1 import plan_model as pm
 
