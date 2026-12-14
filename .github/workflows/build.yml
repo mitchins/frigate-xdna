@@ -179,23 +179,24 @@ jobs:
           set -eu
           mkdir -p out work
           docker run --rm \
+            --entrypoint /opt/fxdna/compile-venv/bin/python \
             -v "$PWD:/repo:ro" -v "$PWD/out:/out" -v "$PWD/work:/work" \
             -e FXDNA_XDNA1_JOBS=4 \
             xdna-appliance:ci \
-            /opt/fxdna/compile-venv/bin/python -m frigate_xdna.backends.xdna1.compile_model \
+            -m frigate_xdna.backends.xdna1.compile_model \
               /repo/t320.onnx /work /out/model.rai 4 npu 2>&1 | tee compile.log
           test -f out/model.rai
       - name: Stream validation (device-free)
         run: |
           set -eu
-          docker run --rm \
+          docker run --rm --entrypoint /opt/fxdna/venv/bin/python \
             -v "$PWD:/repo:ro" -v "$PWD/work:/work:ro" \
             xdna-appliance:ci \
-            python /repo/tools/xdna1/check_stream.py /work /repo/t320.onnx
-          docker run --rm -i \
+            /repo/tools/xdna1/check_stream.py /work /repo/t320.onnx
+          docker run --rm -i --entrypoint /opt/fxdna/venv/bin/python \
             -v "$PWD:/repo:ro" -v "$PWD/out:/out:ro" \
             xdna-appliance:ci \
-            /opt/fxdna/venv/bin/python - <<'PY'
+            - <<'PY'
             from frigate_xdna.backends.xdna1 import plan_io, plan_model
             mf, mem = plan_io.read("/out/model.rai")
             assert mf["target"] == "npu", mf.get("target")
