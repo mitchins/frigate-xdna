@@ -5,6 +5,7 @@ import os
 
 from ...compiler import xdna1 as _x
 from ...runtime import native as _native
+from . import hardware
 
 
 class Xdna1Backend:
@@ -33,6 +34,20 @@ class Xdna1Backend:
             data_dir=supervisor.data_dir)
 
     def spawn_worker(self, worker_bin: str):
+        # Activation-side hardware gate (OPEN-02): the physical device
+        # must agree with the configured target before any worker
+        # exists. A refusal raises WorkerError("WORKER_SPAWN"), which
+        # the supervisor's existing policy turns into an inhibition —
+        # never an auto-retry. Offline compilation does not pass
+        # through here and stays device-free.
+        hardware.check_ready(self.config.target, self.config.device)
         return _native.NativeWorker.spawn(
             worker_bin, list(self.config.lib_dirs),
-            xrt_root=self.config.xrt_root, use_shm=True)
+            xrt_root=self.config.xrt_root, use_shm=True,
+            extra_env={
+                # runtime gate inputs for the worker process: the
+                # configured accelerator and the explicitly selected
+                # target (npu2 serving is experimental opt-in)
+                "FXDNA_XDNA1_DEVICE": self.config.device,
+                "FXDNA_XDNA1_TARGET": self.config.target,
+            })

@@ -179,7 +179,8 @@ def detect_dfl_head(model, P, heads):
         return None
 
 
-def build_artifact(model_path, xclbin, stream_dir, out, m=plan_model.DEFAULT_TILE_M):
+def build_artifact(model_path, xclbin, stream_dir, out,
+                   m=plan_model.DEFAULT_TILE_M, target="npu"):
     with open(model_path, "rb") as f:
         model_bytes = f.read()
     model = plan_model.normalize(onnx.load_from_string(model_bytes))
@@ -200,6 +201,10 @@ def build_artifact(model_path, xclbin, stream_dir, out, m=plan_model.DEFAULT_TIL
     dfl_head = detect_dfl_head(model, P, heads)
     manifest = {
         "source_sha256": hashlib.sha256(model_bytes).hexdigest(),
+        # which hardware generation may serve this artifact (OPEN-02):
+        # the runtime gate refuses an artifact whose target does not
+        # match the physical device's PCI id
+        "target": target,
         "plan": plan_io.runtime_plan(P, heads),
         "layers": len(P.layers),
         "sizes": {"weights_elems": int(P.w_elems), "arena_elems": int(P.act_elems)},
