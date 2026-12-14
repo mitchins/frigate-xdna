@@ -199,15 +199,15 @@ jobs:
             -v "$PWD:/repo:ro" -v "$PWD/out:/out:ro" \
             xdna-appliance:ci \
             - <<'PY'
-            from frigate_xdna.backends.xdna1 import plan_io, plan_model
-            mf, mem = plan_io.read("/out/model.rai")
-            assert mf["target"] == "npu", mf.get("target")
-            P = plan_io.load_runtime_plan(mf["plan"])
-            errs = plan_model.check(P)
-            assert not errs, errs
-            print("artifact target:", mf["target"], "| segments:", len(P.segments),
-                  "| layers:", mf["layers"], "| check(): OK")
-            PY
+from frigate_xdna.backends.xdna1 import plan_io, plan_model
+mf, mem = plan_io.read("/out/model.rai")
+assert mf["target"] == "npu", mf.get("target")
+P = plan_io.load_runtime_plan(mf["plan"])
+errs = plan_model.check(P)
+assert not errs, errs
+print("artifact target:", mf["target"], "| segments:", len(P.segments),
+      "| layers:", mf["layers"], "| check(): OK")
+PY
           sha256sum out/model.rai | tee model.rai.sha256
       - name: Upload compile evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
