@@ -6,7 +6,7 @@ refuses: a design built for another NPU generation must never reach the device.
 
 import re
 
-from ...compiler.xdna1 import PCI_IDS, RUNTIME_TARGETS
+from ...npu_profiles import PROFILES
 from ...observability.host_info import pci_id_at
 
 _BDF = re.compile(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]")
@@ -18,10 +18,9 @@ class DeviceRefused(RuntimeError):
 
 def open_device(pyxrt, target, sys_root: str = "/sys"):
     """The XRT device to load an artifact built for `target` on, or DeviceRefused."""
-    if target not in RUNTIME_TARGETS:
-        raise DeviceRefused(
-            f"artifact target {target!r} cannot run; runnable: {list(RUNTIME_TARGETS)}"
-        )
+    profile = PROFILES.get(target)
+    if profile is None or not profile.runtime_enabled:
+        raise DeviceRefused(f"artifact target {target!r} cannot run")
     try:
         count = pyxrt.enumerate_devices()
         if count != 1:
@@ -35,9 +34,9 @@ def open_device(pyxrt, target, sys_root: str = "/sys"):
     if not _BDF.fullmatch(bdf):
         raise DeviceRefused(f"XRT reports an unexpected PCI address {bdf!r}")
     found = pci_id_at(sys_root, bdf)
-    if found not in PCI_IDS[target]:
+    if found not in profile.pci_ids:
         raise DeviceRefused(
             f"NPU {bdf} is {found or 'unreadable'}, the artifact is built for "
-            f"{target} ({', '.join(PCI_IDS[target])})"
+            f"{target} ({', '.join(profile.pci_ids)})"
         )
     return dev

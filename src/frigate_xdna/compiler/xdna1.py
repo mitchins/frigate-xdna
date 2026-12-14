@@ -22,24 +22,19 @@ from dataclasses import dataclass, field
 
 from ..config import DEFAULT_DEVICE
 from ..errors import INVALID_ARGS, NOT_READY, FxdnaError
+from ..npu_profiles import PROFILES
 from ..observability.host_info import npu_pci_id
 
 BACKEND_ID = "xdna1-bf16-v1"
 RECIPE_ID = "xdna1-bf16-v1"
-TARGET_PROFILE = "xdna1-aie2-phoenix-npu1-4col"
-ARTIFACT_COMPAT_ID = "xdna1-artifact-v3"
 # mlir-aie device name -> (target profile, artifact compat id). Both are hashed into the
 # compile key, so the two generations never share a cached artifact.
-TARGETS = {
-    "npu": (TARGET_PROFILE, ARTIFACT_COMPAT_ID),
-    "npu2": ("xdna2-aie2p-npu2-4col", "xdna2-artifact-v3"),
-}
-PCI_XDNA1 = "1022:1502"
-PCI_XDNA2 = "1022:17f0"
-# PCI ids each target may run on, and the targets the service may run at all. XDNA2 is
-# compile-only until it is qualified on hardware: no setting turns it on.
-PCI_IDS = {"npu": (PCI_XDNA1,), "npu2": (PCI_XDNA2,)}
-RUNTIME_TARGETS = ("npu",)
+TARGETS = {d: (p.target_profile, p.compat_id) for d, p in PROFILES.items()}
+TARGET_PROFILE, ARTIFACT_COMPAT_ID = TARGETS["npu"]
+# the targets the service may run at all; the others are compile-only
+RUNTIME_TARGETS = tuple(d for d, p in PROFILES.items() if p.runtime_enabled)
+PCI_XDNA1 = PROFILES["npu"].pci_ids[0]
+PCI_XDNA2 = PROFILES["npu2"].pci_ids[0]
 TARGET_ENV = "FXDNA_XDNA1_TARGET"
 UNSUPPORTED_MARKER = "UNSUPPORTED_MODEL:"  # printed by compile_model.py
 _PKG = os.path.abspath(
