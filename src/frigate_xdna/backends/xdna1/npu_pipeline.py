@@ -78,6 +78,7 @@ class NpuPipeline:
                                            sys_root)
         self.target = target
         _ensure_pyxrt()
+        self.pyxrt = pyxrt  # later methods dispatch through the binding
         self.timeout_ms = wait_timeout_ms
         self.P = P
         self.heads = list(heads)

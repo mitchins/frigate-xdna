@@ -72,20 +72,41 @@ no incompatible binary is ever registered against real hardware.
 - Full suites on the gated branch: 622+ unit / 17 contract / 55
   integration green; ruff clean.
 - 13 new hardware-gate tests green (incl. zero-call assertions).
-- Offline compile evidence: CI job `xdna1-offline-compile` compiles
-  the public evidence T320 inside the built XDNA1 image
-  (`compile-venv` toolchain, `--dev npu`), runs
-  `tools/xdna1/check_stream.py` (device-free DMA/queue hang analysis)
-  and re-opens the artifact asserting `target == npu` and an empty
-  `check()`. Evidence attached as CI artifacts (compile log +
-  artifact SHA-256).
+- **Offline T320 compile evidence (CI job, device-free)**: compiled
+  inside the built XDNA1 image with the pinned toolchain —
+  PLANNED 185 layers / 10 segments; DONE wall 17.7 s;
+  source `338ba4ad…`; xclbin `f97280ec…` (metadata diff 68 B);
+  artifact `5edae74b7642098854d8ee40dfa5aed80db9daacd344edb1b81c17a
+  9d7c03b53` (8,007,680 B). Stream validation:
+  `tools/xdna1/check_stream.py` — 0 problems on every segment;
+  artifact re-open asserts `target == npu` and passes the planner
+  invariants. Compile log + artifact hash attached to the CI run.
+- Sonar exact-head: the OPEN-02 gate code adds zero findings. The
+  20 findings Sonar reports on this PR are #47's own new code
+  (fxdna_worker_xdna1.py complexity 106, hostpass.c nesting/complexity)
+  — tracked in issue #53, together with CodeRabbit's functional
+  findings on #47's dataflow/kernel code (A-walk chunk limit, grouped-B
+  shim dimension limit, stream admission logic, head-tensor capture
+  path for ORT comparison). **These are part of the #47 merge
+  checklist.**
+
+## Gate fixes applied during qualification (CodeRabbit)
+
+- HardwareRefused at spawn is converted to the WorkerError contract
+  (WORKER_SPAWN) so activation refusal inhibits instead of crashing.
+- The pyxrt binding is stored on the pipeline instance again (later
+  dispatch methods use it).
+- The offline-compile CI job fetches the evidence model from the
+  publishing repository, propagates the compiler exit through `tee`,
+  and writes scratch into world-writable dirs for the uid-10001
+  container.
 
 ## What remains (requires a physical 1022:1502 part)
 
 Procedure for the hardware bring-up, in order, with the corrected
 alpha.4-or-later XRT/firmware lineage on the host (never alpha.2/3):
 
-1. `tools/xdna1/check_env.sh` all-green on the target host.
+1. `packaging/xdna1/check_env.sh` all-green on the target host.
 2. Pull the pinned experimental image (dispatch `push_xdna1_image`
    on this branch; digest recorded in the run summary) — pull by
    digest, never by tag.

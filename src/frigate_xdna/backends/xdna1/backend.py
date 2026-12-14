@@ -36,11 +36,16 @@ class Xdna1Backend:
     def spawn_worker(self, worker_bin: str):
         # Activation-side hardware gate (OPEN-02): the physical device
         # must agree with the configured target before any worker
-        # exists. A refusal raises WorkerError("WORKER_SPAWN"), which
-        # the supervisor's existing policy turns into an inhibition —
-        # never an auto-retry. Offline compilation does not pass
-        # through here and stays device-free.
-        hardware.check_ready(self.config.target, self.config.device)
+        # exists. A refusal is re-raised as WorkerError("WORKER_SPAWN")
+        # so the supervisor's existing policy inhibits activation —
+        # never an auto-retry, and the exception stays inside the
+        # worker-error contract instead of escaping activation.
+        # Offline compilation does not pass through here and stays
+        # device-free.
+        try:
+            hardware.check_ready(self.config.target, self.config.device)
+        except hardware.HardwareRefused as e:
+            raise _native.WorkerError("WORKER_SPAWN", str(e)) from e
         return _native.NativeWorker.spawn(
             worker_bin, list(self.config.lib_dirs),
             xrt_root=self.config.xrt_root, use_shm=True,

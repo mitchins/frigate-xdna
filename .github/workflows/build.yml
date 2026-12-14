@@ -172,11 +172,13 @@ jobs:
       - name: Fetch the public evidence model (hash-checked)
         run: |
           set -eu
-          curl -fsSL -o t320.onnx "https://github.com/${{ github.repository }}/releases/download/evidence/yolov9-320-exports/yolov9-t-320.onnx"
+          # the asset lives in the upstream repo: a fork pushing to its
+          # own main must still fetch the same public evidence file
+          curl -fsSL -o t320.onnx "https://github.com/mitchins/frigate-xdna/releases/download/evidence/yolov9-320-exports/yolov9-t-320.onnx"
           echo "338ba4addc585da4d19ca59624cc51d9ff8aa8ef1e7675b5b5f9e456fa5ea4ce  t320.onnx" | sha256sum -c -
       - name: Compile T320 inside the built image (no device)
         run: |
-          set -eu
+          set -eu -o pipefail
           # the image runs as uid 10001: world-writable scratch so the
           # container can create its segment workdirs
           mkdir -p out work && chmod 777 out work
