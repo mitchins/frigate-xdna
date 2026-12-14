@@ -61,8 +61,8 @@ COPY src /opt/fxdna/manager/src
 COPY pyproject.toml /opt/fxdna/manager/
 # The XDNA1 backend runtime (mlir-aie-derived Apache-2.0 kernels, planner, worker) is
 # not part of the audited vendor image: drop it, keeping only the adapter modules the
-# supervisor imports. (REVIEW: this keeps the vendor image's distribution scope as
-# audited; XDNA1 is a separate image, packaging/xdna1/Dockerfile.)
+# supervisor imports. This keeps the vendor image's distribution scope as audited;
+# XDNA1 is a separate image, packaging/xdna1/Dockerfile.
 RUN cd /opt/fxdna/manager/src/frigate_xdna/backends/xdna1 \
  && find . -mindepth 1 -maxdepth 1 ! -name __init__.py ! -name backend.py -exec rm -rf {} + \
  && ls

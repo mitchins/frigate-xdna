@@ -58,7 +58,8 @@ def detect_dfl_head(model, P, heads):
         add_xy = prod.get(cxcy.input[0])
         if (
             two_c is None
-            or float(np.asarray(two_c).reshape(-1)[0]) != 2.0
+            # exact on purpose: only the stock export's divide-by-2 matches
+            or not np.array_equal(np.asarray(two_c).reshape(-1)[:1], [2.0])
             or add_xy is None
             or add_xy.op_type != "Add"
         ):
