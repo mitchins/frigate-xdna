@@ -13,7 +13,7 @@ checkout, set PYTHONPATH to the tree's src/ first.
 import sys
 
 from frigate_xdna import npu_profiles
-from frigate_xdna.backends.xdna1 import plan_io, plan_model
+from frigate_xdna.backends.xdna1 import plan_io
 
 
 def main():
