@@ -177,7 +177,9 @@ jobs:
       - name: Compile T320 inside the built image (no device)
         run: |
           set -eu
-          mkdir -p out work
+          # the image runs as uid 10001: world-writable scratch so the
+          # container can create its segment workdirs
+          mkdir -p out work && chmod 777 out work
           docker run --rm \
             --entrypoint /opt/fxdna/compile-venv/bin/python \
             -v "$PWD:/repo:ro" -v "$PWD/out:/out" -v "$PWD/work:/work" \
