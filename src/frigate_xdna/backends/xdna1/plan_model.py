@@ -501,16 +501,22 @@ def _slice_bounds(n, init):
     return int(init[n.input[1]][0]), int(init[n.input[2]][0])
 
 
-def _equal_split_sizes(n, dim: int) -> list[int]:
+def _equal_split_sizes(n, dim: int, opset: int) -> list[int]:
     """Sizes of the Split-13/18 equal form: no `split` input and no
     opset-12 `split` attribute, so the axis dimension is chunked by
     output count.
 
-    Reference semantics (verified against onnxruntime 1.32, matching
-    torch.chunk): every output except the last gets ceil(dim / N);
-    the last gets the remainder. E.g. dim=10, N=3 -> [4, 4, 2];
-    dim=6, N=4 -> [2, 2, 2, 0]. A non-positive last output is
-    refused (the planner cannot model an empty channel slot).
+    ONNX semantics differ by opset (both verified against
+    onnxruntime 1.32):
+
+    - Split-13: the input must be EVENLY divisible by the number of
+      outputs; anything else is refused by the runtime ("not evenly
+      splittable"), so the planner refuses it too.
+    - Split-18 (where the `num_outputs` attribute exists): every
+      output except the last gets ceil(dim / N); the last gets the
+      remainder — 10/3 -> [4, 4, 2]; 6/4 -> [2, 2, 2, 0]. A
+      non-positive last output is refused (the planner cannot model
+      an empty channel slot).
     """
     name = n.name or "Split"
     axis = _attr(n, "axis", 0)
@@ -520,6 +526,18 @@ def _equal_split_sizes(n, dim: int) -> list[int]:
             f"planned, got axis={axis}")
     declared = len(n.output)
     num_outputs = _attr(n, "num_outputs")
+    if opset < 18:
+        if num_outputs is not None:
+            raise PlanError(
+                f"Split {name}: num_outputs is not defined before "
+                f"opset 18 (model declares {opset})")
+        if declared < 1:
+            raise PlanError(f"Split {name}: no outputs")
+        if dim < 1 or dim % declared != 0:
+            raise PlanError(
+                f"Split {name}: opset-{opset} equal split requires "
+                f"{dim} channels to divide evenly into {declared} outputs")
+        return [dim // declared] * declared
     if num_outputs is not None and num_outputs != declared:
         raise PlanError(
             f"Split {name}: num_outputs={num_outputs} does not match "
@@ -670,6 +688,19 @@ def _check_node(n, name, init, shapes, known):
         check_op(n, name, init, shapes)
 
 
+def _opset_version(model) -> int:
+    """Version of the default-domain opset the model declares.
+
+    Split semantics differ at 13 vs 18 (even-divisibility vs
+    ceil-with-remainder); the default domain is the one that governs
+    the standard operators this planner supports.
+    """
+    for o in getattr(model, "opset_import", ()):
+        if o.domain in ("", "ai.onnx"):
+            return o.version
+    return 18  # the documented model contract; nothing older is expected
+
+
 def validate(model, nodes, init, shapes):
     """Strict check of everything the planner assumes.
 
@@ -750,8 +781,9 @@ def _level_of(shapes, t):
 class _ChannelMaps:
     """Step 1: stored channel map (`li`) of every tensor, in graph order."""
 
-    def __init__(self, nodes, init, shapes, silu, head_boundary):
+    def __init__(self, nodes, init, shapes, silu, head_boundary, opset):
         self.init, self.shapes, self.silu = init, shapes, silu
+        self.opset = opset
         self.head_boundary = head_boundary
         self.slots = {}  # tensor -> Slot
         self.slice_meta = {}  # slice_out -> (src_tensor, start, end)
@@ -868,8 +900,16 @@ class _ChannelMaps:
             sizes = [int(v) for v in self.init[n.input[1]]]
         elif _attr(n, "split") is not None:
             sizes = [int(v) for v in _attr(n, "split")]  # opset <= 12
+        elif len(n.input) > 1:
+            # A sizes tensor was supplied but is not a constant: its
+            # values define the split, so the equal form must NOT be
+            # inferred (that would silently mis-plan dynamic splits).
+            raise PlanError(
+                f"Split {n.name}: sizes input must be a constant "
+                "initializer to be planned")
         else:
-            sizes = _equal_split_sizes(n, self.slots[n.input[0]].C)
+            sizes = _equal_split_sizes(n, self.slots[n.input[0]].C,
+                                       self.opset)
         acc = 0
         parts = []
         for o, size in zip(n.output, sizes):
@@ -1202,7 +1242,8 @@ def build(model, m=DEFAULT_TILE_M):
     ]
     inp_name, inp_size = validate(model, nodes, init, shapes)
 
-    maps = _ChannelMaps(nodes, init, shapes, silu, head_boundary)
+    maps = _ChannelMaps(nodes, init, shapes, silu, head_boundary,
+                        _opset_version(model))
     maps.make(inp_name, 3, inp_size)
     maps.run(nodes)
     placement = _Placement(maps)
