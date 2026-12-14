@@ -55,15 +55,20 @@ def main():
             m2.graph.output.append(helper.make_empty_tensor_value_info(h))
     so = ort.SessionOptions()
     so.intra_op_num_threads = 4
-    sess = ort.InferenceSession(m2.SerializeToString(), so)
+    sess = ort.InferenceSession(m2.SerializeToString(), so,
+                                providers=["CPUExecutionProvider"])
+    x_name = P.input_name
     names = [o.name for o in sess.get_outputs()]
-    refs = dict(zip(names, sess.run(names, {"images": x_chw})))
+    refs = dict(zip(names, sess.run(names, {x_name: x_chw})))
 
     worst = 0.0
     for h in P.head_tensors:
         got = ex.get(h).transpose(2, 0, 1)[None]
         d = float(np.max(np.abs(got.astype(np.float64)
                                 - refs[h].astype(np.float64))))
+        if not np.isfinite(d):
+            print(f"head {h[-28:]:28s} NONFINITE difference -> FAIL")
+            return 1
         worst = max(worst, d)
         print(f"head {h[-28:]:28s} shape {str(refs[h].shape):20s} "
               f"max|diff| {d:.3e}")
