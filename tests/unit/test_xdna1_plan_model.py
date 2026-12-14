@@ -1000,7 +1000,10 @@ class TestEqualSplit(unittest.TestCase):
 
     def test_supplied_nonconstant_sizes_tensor_is_refused(self):
         # A supplied but unresolved sizes input defines the split: the
-        # equal form must NOT be inferred from it.
+        # equal form must NOT be inferred from it. Point the sizes
+        # input at a real computed tensor so the dangling-input guard
+        # does not fire first — the Split-specific refusal is what
+        # this pins.
         from frigate_xdna.backends.xdna1 import plan_model as pm
 
         base = _yolov9_mc_adown_model()
@@ -1008,11 +1011,7 @@ class TestEqualSplit(unittest.TestCase):
         m.CopyFrom(base)
         for n in m.graph.node:
             if n.op_type == "Split" and len(n.input) > 1:
-                sizes_name = n.input[1]
-                del m.graph.initializer[:]
-                m.graph.initializer.extend(
-                    i for i in base.graph.initializer
-                    if i.name != sizes_name)
+                n.input[1] = n.input[0]  # computed tensor, not constant
                 break
         else:
             self.skipTest("model has no sized Split")

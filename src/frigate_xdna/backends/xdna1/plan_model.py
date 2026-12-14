@@ -896,14 +896,16 @@ class _ChannelMaps:
         return [(n.output[0], start, end)]
 
     def _split_parts(self, n):
-        if len(n.input) > 1 and n.input[1] in self.init:
-            sizes = [int(v) for v in self.init[n.input[1]]]
+        sizes_name = n.input[1] if len(n.input) > 1 else ""
+        if sizes_name and sizes_name in self.init:
+            sizes = [int(v) for v in self.init[sizes_name]]
         elif _attr(n, "split") is not None:
             sizes = [int(v) for v in _attr(n, "split")]  # opset <= 12
-        elif len(n.input) > 1:
+        elif sizes_name:
             # A sizes tensor was supplied but is not a constant: its
             # values define the split, so the equal form must NOT be
             # inferred (that would silently mis-plan dynamic splits).
+            # An empty name is ONNX's "omitted optional input".
             raise PlanError(
                 f"Split {n.name}: sizes input must be a constant "
                 "initializer to be planned")
