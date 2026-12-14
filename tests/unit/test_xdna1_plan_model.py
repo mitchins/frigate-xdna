@@ -932,6 +932,10 @@ class TestOpsetTwelveForms(unittest.TestCase):
                 done += 1
         if not done:
             self.skipTest("model has no Split with an input form")
+        # the `split` attribute only exists before Split-13: declare the
+        # converted fixture at opset 12 so it is a valid model
+        del m.opset_import[:]
+        m.opset_import.append(helper.make_opsetid("", 12))
         P0 = pm.build(shape_inference.infer_shapes(base))
         P1 = pm.build(shape_inference.infer_shapes(m))
         self.assertEqual(len(P1.steps), len(P0.steps))
@@ -949,23 +953,24 @@ class TestEqualSplit(unittest.TestCase):
             axis=axis, num_outputs=num_outputs, name="/sp")
 
     def test_sizes_match_onnxruntime_semantics(self):
-        # Ground truth from onnxruntime 1.32 (Split num_outputs form):
-        # every output except the last gets ceil(dim/N); the last gets
-        # the remainder — 10/3 -> [4,4,2], 7/3 -> [3,3,1], 6/4 -> [2,2,2,0].
+        # Ground truth from onnxruntime 1.32 (Split num_outputs form,
+        # opset 18): every output except the last gets ceil(dim/N); the
+        # last gets the remainder — 10/3 -> [4,4,2], 7/3 -> [3,3,1],
+        # 6/4 -> [2,2,2,0].
         from frigate_xdna.backends.xdna1 import plan_model as pm
 
         for dim, count, want in ((10, 3, [4, 4, 2]), (7, 3, [3, 3, 1]),
                                  (8, 4, [2, 2, 2, 2]), (10, 2, [5, 5]),
                                  (8, 2, [4, 4])):
             node = self._node(count, num_outputs=count)
-            self.assertEqual(pm._equal_split_sizes(node, dim), want,
+            self.assertEqual(pm._equal_split_sizes(node, dim, 18), want,
                              (dim, count))
 
-    def _refused(self, node, dim):
+    def _refused(self, node, dim, opset=18):
         from frigate_xdna.backends.xdna1 import plan_model as pm
 
         with self.assertRaises(pm.PlanError):
-            pm._equal_split_sizes(node, dim)
+            pm._equal_split_sizes(node, dim, opset)
 
     def test_remainder_that_empties_the_last_output_is_refused(self):
         # 6/4 -> [2,2,2,0]: an empty channel slot cannot be planned.
@@ -977,6 +982,42 @@ class TestEqualSplit(unittest.TestCase):
 
     def test_num_outputs_mismatch_is_refused(self):
         self._refused(self._node(2, num_outputs=3), 8)
+
+    def test_split13_requires_even_divisibility(self):
+        # Ground truth from onnxruntime 1.32, opset 13: the equal form
+        # without `num_outputs` must divide evenly ("not evenly
+        # splittable" otherwise) — unlike Split-18's remainder rule.
+        from frigate_xdna.backends.xdna1 import plan_model as pm
+
+        self.assertEqual(pm._equal_split_sizes(self._node(2), 8, 13),
+                         [4, 4])
+        self._refused(self._node(3), 10, opset=13)
+        self._refused(self._node(3), 7, opset=13)
+
+    def test_num_outputs_before_opset_18_is_refused(self):
+        # The num_outputs attribute does not exist before Split-18.
+        self._refused(self._node(2, num_outputs=2), 8, opset=13)
+
+    def test_supplied_nonconstant_sizes_tensor_is_refused(self):
+        # A supplied but unresolved sizes input defines the split: the
+        # equal form must NOT be inferred from it.
+        from frigate_xdna.backends.xdna1 import plan_model as pm
+
+        base = _yolov9_mc_adown_model()
+        m = onnx.ModelProto()
+        m.CopyFrom(base)
+        for n in m.graph.node:
+            if n.op_type == "Split" and len(n.input) > 1:
+                sizes_name = n.input[1]
+                del m.graph.initializer[:]
+                m.graph.initializer.extend(
+                    i for i in base.graph.initializer
+                    if i.name != sizes_name)
+                break
+        else:
+            self.skipTest("model has no sized Split")
+        with self.assertRaises(pm.PlanError):
+            pm.build(shape_inference.infer_shapes(m))
 
     def test_equal_form_plans_like_the_sized_form(self):
         # Same plan when the equal form replaces an all-equal sized
@@ -1005,6 +1046,10 @@ class TestEqualSplit(unittest.TestCase):
                 converted.extend(n.output)
         if not converted:
             self.skipTest("model has no all-equal sized Split")
+        # the `num_outputs` form only exists from Split-18: declare the
+        # converted fixture at opset 18 so it is a valid model
+        del m.opset_import[:]
+        m.opset_import.append(helper.make_opsetid("", 18))
         P0 = pm.build(shape_inference.infer_shapes(base))
         P1 = pm.build(shape_inference.infer_shapes(m))
         self.assertEqual(len(P1.steps), len(P0.steps))
