@@ -22,7 +22,7 @@ QUEUE_DEPTH = 4
 M, K, N, ROWS = 64, 32, 32, 4
 STRIP = M + 4
 HDR_SLOTS = 39
-COLS = 4  # the full design; a study build may use fewer
+COLS = 4  # the width of every device profile; a study build may use fewer
 
 EVENT = re.compile(
     r"(?P<val>%\w+) = aiex\.dma_configure_task_for @(?P<ch>[ABC])_L\dL\d_(?P<col>\d)"
