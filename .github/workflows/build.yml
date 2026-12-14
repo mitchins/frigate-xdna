@@ -163,11 +163,12 @@ jobs:
     name: XDNA1 offline T320 compile + stream validation (device-free)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    needs: xdna1-image
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Build packaging/xdna1/Dockerfile
+        run: docker build -f packaging/xdna1/Dockerfile -t xdna-appliance:ci .
       - name: Fetch the public evidence model (hash-checked)
         run: |
           set -eu

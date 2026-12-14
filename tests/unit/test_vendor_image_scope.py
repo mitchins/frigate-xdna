@@ -18,7 +18,7 @@ class TestVendorImageScope(unittest.TestCase):
                             ignore=shutil.ignore_patterns("__pycache__"))
             x = os.path.join(src, "frigate_xdna", "backends", "xdna1")
             for n in os.listdir(x):
-                if n not in ("__init__.py", "backend.py"):
+                if n not in ("__init__.py", "backend.py", "hardware.py"):
                     p = os.path.join(x, n)
                     shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
             code = (f"import sys; sys.path.insert(0, {src!r}); "
