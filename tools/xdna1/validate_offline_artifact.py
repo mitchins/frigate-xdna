@@ -12,6 +12,7 @@ checkout, set PYTHONPATH to the tree's src/ first.
 """
 import sys
 
+from frigate_xdna import npu_profiles
 from frigate_xdna.backends.xdna1 import plan_io, plan_model
 
 
@@ -32,8 +33,8 @@ def main():
     w = len(mem["weights.bf16"]) // 2
     assert w == mf["sizes"]["weights_elems"], (
         f"weights {w} != declared {mf['sizes']['weights_elems']}")
-    assert plan_model.check_supported(
-        plan_model.npu_profiles.profile(target)) is not None
+    assert npu_profiles.check_supported(
+        npu_profiles.profile(target)) is not None
     print("artifact target:", target, "| segments:", len(P.segments),
           "| layers:", mf["layers"], "| weights:", w, "elems | OK")
     return 0
