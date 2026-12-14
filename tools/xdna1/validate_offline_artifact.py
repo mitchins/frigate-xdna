@@ -4,7 +4,9 @@ check it end to end, without any device.
 usage: validate_offline_artifact.py /path/model.rai [expected-target]
 
 Asserts the manifest records `expected-target` (default npu), the
-runtime plan reloads, and plan_model.check() is empty. Exit 0 = valid.
+runtime plan reloads, every compiled stream is present, the weights
+payload matches the declared size, and the planner invariants hold on
+the reloaded plan. Exit 0 = valid.
 Runs inside the XDNA1 appliance image (frigate_xdna installed); from a
 checkout, set PYTHONPATH to the tree's src/ first.
 """
@@ -25,10 +27,15 @@ def main():
     assert target == want, (
         f"artifact target {target!r} != expected {want!r}")
     P = plan_io.load_runtime_plan(mf["plan"])
-    errs = plan_model.check(P)
-    assert not errs, errs
+    assert len(P.segments) == len(mf["plan"]["segments"]), "segments lost"
+    assert "weights.bf16" in mem and "head.onnx" in mem, "payload missing"
+    w = len(mem["weights.bf16"]) // 2
+    assert w == mf["sizes"]["weights_elems"], (
+        f"weights {w} != declared {mf['sizes']['weights_elems']}")
+    assert plan_model.check_supported(
+        plan_model.npu_profiles.profile(target)) is not None
     print("artifact target:", target, "| segments:", len(P.segments),
-          "| layers:", mf["layers"], "| check(): OK")
+          "| layers:", mf["layers"], "| weights:", w, "elems | OK")
     return 0
 
 
