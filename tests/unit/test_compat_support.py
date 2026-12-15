@@ -225,7 +225,7 @@ class CompatibilityDocTest(unittest.TestCase):
 
     def test_summary_columns_self_contained(self):
         rows = self._summary_rows()
-        self.assertEqual(len(rows), 4)
+        self.assertEqual(len(rows), 5)
         for cells in rows:
             # ID, Hardware/NPU, BIOS/PI, Kernel, amdxdna, NPU FW,
             # Appliance runtime, Workload, Result.
@@ -238,7 +238,8 @@ class CompatibilityDocTest(unittest.TestCase):
         ids = [r[0] for r in rows]
         self.assertEqual(
             ids, ["[O-001](#o-001)", "[O-002](#o-002)",
-                  "[O-003](#o-003)", "[O-004](#o-004)"])
+                  "[O-003](#o-003)", "[O-004](#o-004)",
+                  "[O-005](#o-005)"])
         allowed = ("PASS", "LIMITED", "FAIL", "RESET", "UNKNOWN")
         for r in rows:
             verdict = r[-1].strip("* ")
@@ -280,7 +281,12 @@ class CompatibilityDocTest(unittest.TestCase):
         self.assertIn("no intentional concurrent GPU workload",
                       detail)
         self.assertIn("0x08000800", detail)
-        self.assertIn("data fabric sync", detail)
+        # The code is observed; its meaning is not. The record must
+        # not present a mechanism as the host's reported reason.
+        self.assertIn("reset-reason code 0x08000800", detail)
+        self.assertNotIn('"uncorrected error caused a data fabric sync',
+                         detail)
+        self.assertNotIn("data fabric sync flood**", self.doc)
         self.assertIn("StrixHaloPI-FP11 1.0.0.2", detail)
         self.assertIn("Ubuntu 26.04.1", detail)
         self.assertIn("7.0.0-34-generic", detail)
@@ -295,7 +301,7 @@ class CompatibilityDocTest(unittest.TestCase):
             self.assertIn(literal, detail)
 
     def test_every_detail_record_is_self_contained(self):
-        for oid in ("O-001", "O-002", "O-003", "O-004"):
+        for oid in ("O-001", "O-002", "O-003", "O-004", "O-005"):
             detail = self._detail(oid)
             # The driver srcversion is literal in every record.
             self.assertIn("4612EC552523E4C8FB4B5E5", detail, oid)
@@ -303,10 +309,32 @@ class CompatibilityDocTest(unittest.TestCase):
             self.assertNotRegex(detail.lower(), r"\bsame\b", oid)
 
     def _detail(self, oid: str) -> str:
+        """One detail record: from its heading to the next record or
+        the next top-level section, whichever comes first."""
         start = self.doc.index(f"### {oid}")
-        end = self.doc.index("### ", start + 4) if (
-            self.doc.find("### ", start + 4) != -1) else len(self.doc)
-        return self.doc[start:end]
+        ends = [i for i in (self.doc.find("### ", start + 4),
+                            self.doc.find("\n## ", start + 4)) if i != -1]
+        return self.doc[start:min(ends) if ends else len(self.doc)]
+
+    def test_o005_is_literal_and_carries_its_limitation(self):
+        detail = self._detail("O-005")
+        for literal in ("03.06 (INSYDE Corp., 2026-07-13)", "1.0.0.2",
+                        "7.0.14-14-pve", "4612EC552523E4C8FB4B5E5",
+                        "1.1.2.65", "1022:17f0", "0x11", "f111:000a",
+                        "2f5707627127dc8eb3fc4b3da8c9e443a3e828a6",
+                        "c7009a1c", "ebb8220f", "918 submitted / 918",
+                        "13.54 ms"):
+            self.assertIn(literal, detail)
+        # honest scope: one run, not a soak; unseen contexts unknown
+        self.assertIn("not a soak", detail)
+        self.assertIn("PID namespace", detail)
+        self.assertTrue(self._detail("O-005").rstrip().endswith("```"))
+        # its own BIOS line is 03.06, not borrowed from another
+        # record; a pointer to another record by ID is allowed, a
+        # relative value is not (and the generic scan above enforces
+        # that for every record)
+        self.assertRegex(detail, r"BIOS:\s+03\.06 \(INSYDE Corp\., 2026-07-13\)")
+        self.assertNotRegex(detail, r"\bsame\b")
 
     def test_external_section_is_present_and_labelled(self):
         self.assertIn(

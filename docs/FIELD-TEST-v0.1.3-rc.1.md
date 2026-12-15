@@ -2,9 +2,10 @@
 
 A conservative, one-machine procedure for the externally reported
 Framework Desktop / Ryzen AI Max+ 395 running Ubuntu 26.04.1,
-kernel `7.0.0-34-generic`, where the host has reset under
-`0x08000800` (data fabric sync flood) — see O-003 in
-[COMPATIBILITY.md](COMPATIBILITY.md).
+kernel `7.0.0-34-generic`, where the host has reset and afterwards
+reported reset-reason code `0x08000800` — see O-003 in
+[COMPATIBILITY.md](COMPATIBILITY.md). The code is observed; what it
+means, and what caused the reset, are not established.
 
 This is an **observation**, not a fix, a stress test or a support
 commitment. The goal is durable evidence of how far the production
