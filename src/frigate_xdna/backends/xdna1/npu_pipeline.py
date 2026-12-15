@@ -13,7 +13,20 @@ import time
 
 import numpy as np
 
-from . import hostpass, plan, plan_exec, plan_model, postproc
+from . import hardware, hostpass, plan, plan_exec, plan_model, postproc
+
+# The XRT python binding, loaded only after the hardware gate passes.
+# Injectable for tests: setting this module attribute to a recording
+# fake keeps every hardware call observable and device-free.
+pyxrt = None
+
+
+def _ensure_pyxrt():
+    global pyxrt
+    if pyxrt is None:
+        import pyxrt as _pyxrt
+
+        pyxrt = _pyxrt
 
 
 class NpuTimeout(RuntimeError):
@@ -21,6 +34,17 @@ class NpuTimeout(RuntimeError):
 
     The device may need a reset (module reload needs sudo): do not retry blindly.
     """
+
+
+def _artifact_target(manifest) -> str:
+    """Artifact target, fail-closed: an artifact that predates target
+    recording cannot prove which hardware may serve it."""
+    target = (manifest or {}).get("target")
+    if target not in hardware.TARGET_PCI:
+        raise ValueError(
+            f"artifact does not record a known target "
+            f"({target!r}); recompile it with this backend")
+    return target
 
 
 class NpuPipeline:
@@ -39,10 +63,22 @@ class NpuPipeline:
         weights_u16,
         wait_timeout_ms=5000,
         dfl_head=None,
+        target="npu",
+        configured_device="/dev/accel/accel0",
+        sys_root="/sys",
     ):
-        import pyxrt
+        # Hardware gate BEFORE anything device-shaped happens: on any
+        # refused path there is no XRT device open, no xclbin
+        # registration and no hardware context (OPEN-02). Tests inject
+        # a recording module into `pyxrt` to assert zero calls on
+        # refusals and to script accepted ones without a device.
+        from . import hardware
 
-        self.pyxrt = pyxrt
+        self.hw_pci = hardware.check_ready(target, configured_device,
+                                           sys_root)
+        self.target = target
+        _ensure_pyxrt()
+        self.pyxrt = pyxrt  # later methods dispatch through the binding
         self.timeout_ms = wait_timeout_ms
         self.P = P
         self.heads = list(heads)
@@ -58,6 +94,16 @@ class NpuPipeline:
         S = pyxrt.xclBOSyncDirection
         self.TO, self.FROM = S.XCL_BO_SYNC_BO_TO_DEVICE, S.XCL_BO_SYNC_BO_FROM_DEVICE
         self.dev = pyxrt.device(0)
+        # Second gate: the XRT device we just opened must be the
+        # configured accelerator (BDF agreement, single enumerated
+        # device). Refusal happens before any xclbin registration or
+        # hardware context; the handle is dropped.
+        try:
+            self.hw_bdf = hardware.check_xrt_device(
+                pyxrt, self.dev, configured_device, sys_root)
+        except hardware.HardwareRefused:
+            self.dev = None
+            raise
         xcl = pyxrt.xclbin(xclbin_path)
         self.dev.register_xclbin(xcl)
         ctx = pyxrt.hw_context(self.dev, xcl.get_uuid())
@@ -202,6 +248,16 @@ class NpuPipeline:
         from . import plan_io
 
         manifest, mem = plan_io.read(path)
+        target = _artifact_target(manifest)
+        if target == "npu2" and os.environ.get(
+                "FXDNA_XDNA1_TARGET") != "npu2":
+            # npu2 serving is experimental opt-in: the operator selects
+            # it explicitly (FXDNA_XDNA1_TARGET=npu2), the artifact
+            # alone never flips it on
+            raise hardware.HardwareRefused(
+                "UNSUPPORTED",
+                "npu2 (XDNA2) artifact requires explicit opt-in "
+                "(FXDNA_XDNA1_TARGET=npu2)")
         P = plan_io.load_runtime_plan(manifest["plan"])
         with tempfile.TemporaryDirectory(prefix="fxdna-xdna1-") as d:
             os.chmod(d, 0o700)
@@ -228,6 +284,9 @@ class NpuPipeline:
                 weights,
                 wait_timeout_ms,
                 dfl_head=manifest.get("dfl_head"),
+                target=_artifact_target(manifest),
+                configured_device=os.environ.get(
+                    "FXDNA_XDNA1_DEVICE", "/dev/accel/accel0"),
             )
             return pipe, manifest
 

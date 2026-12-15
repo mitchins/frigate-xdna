@@ -166,9 +166,10 @@ def main(src, workdir, out, jobs=4, dev="npu"):
     for (a, b), ib in streams.items():
         os.replace(ib, os.path.join(sdir, f"seg{a}_{b}.bin"))
     say("PACKING")
-    mf = make_artifact.build_artifact(src, first, sdir, out, m=m)
+    mf = make_artifact.build_artifact(src, first, sdir, out, m=m, target=dev)
     say(
         "DONE",
+        target=dev,
         wall_s=round(time.time() - t0, 1),
         source_sha256=mf["source_sha256"],
         xclbin_sha256=digest,

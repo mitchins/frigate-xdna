@@ -73,9 +73,18 @@ def _jobs(raw) -> int:
 
 
 def detect_target(env, sys_root: str = "/sys") -> str:
-    """mlir-aie device to build for. FXDNA_XDNA1_TARGET wins; otherwise the PCI id of
-    the NPU decides. XDNA2 has to be asked for: its build has never run on hardware.
-    No visible NPU (offline compile, tests) builds for XDNA1."""
+    """Offline compilation target selection.
+
+    FXDNA_XDNA1_TARGET wins; otherwise the PCI id of the NPU decides.
+    XDNA2 has to be asked for: its build has never run on hardware.
+    No visible NPU (offline compile, tests) builds for XDNA1.
+
+    This selects what to BUILD for and is never proof of what will
+    SERVE the artifact: runtime activation independently gates the
+    configured accelerator, the selected XRT device and the artifact
+    target through backends.xdna1.hardware.check_ready (OPEN-02).
+    Device-free cross-compilation of both targets stays permitted.
+    """
     wanted = env.get(TARGET_ENV)
     if wanted:
         if wanted not in TARGETS:
@@ -100,6 +109,7 @@ class Xdna1Config:
     lib_dirs: tuple = ("/usr/lib/x86_64-linux-gnu",)
     xrt_root: str = "/usr"
     target: str = "npu"  # key of TARGETS
+    device: str = "/dev/accel/accel0"  # configured accelerator (runtime gate)
     _identity: dict = field(default_factory=dict, repr=False)
 
     @classmethod
@@ -120,6 +130,8 @@ class Xdna1Config:
             lib_dirs=libs,
             xrt_root=env.get("FXDNA_XDNA1_XRT_ROOT") or "/usr",
             target=detect_target(env, sys_root),
+            device=(env.get("FXDNA_DEVICE") or "").strip()
+            or "/dev/accel/accel0",
         )
 
     @property

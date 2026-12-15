@@ -7,7 +7,11 @@
 # Hardware-free only. NPU/XDNA tests never run here (no device on
 # GitHub-hosted runners; vendor payloads and Plus credentials must never
 # enter CI artifacts). Each job is bounded with timeout-minutes: 10 to
-# prevent runaway hours.
+# prevent runaway hours. The XDNA1 offline-compile job is also
+# device-free: it compiles for the target on CPU inside the built image
+# and validates the streams without any hardware. A maintainer dispatch
+# can additionally push the XDNA1 image to GHCR, pinned by digest —
+# that image is experimental and never a release.
 name: Build
 on:
   push:
@@ -15,6 +19,12 @@ on:
       - main
   pull_request:
     types: [opened, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      push_xdna1_image:
+        description: "Push the XDNA1 experimental image to GHCR (pinned by digest)"
+        type: boolean
+        default: false
 
 # Least privilege by default; jobs add only what they use.
 permissions:
@@ -112,9 +122,113 @@ jobs:
     name: XDNA1 appliance image build (no push)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      packages: write
+    outputs:
+      pushed: ${{ steps.push.outputs.pushed }}
+      digest: ${{ steps.push.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Build packaging/xdna1/Dockerfile
         run: docker build -f packaging/xdna1/Dockerfile -t xdna-appliance:ci .
+      - name: Push experimental image to GHCR (maintainer dispatch only)
+        id: push
+        if: >-
+          github.event_name == 'workflow_dispatch'
+          && inputs.push_xdna1_image == true
+          && github.repository == 'mitchins/frigate-xdna'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          IMAGE="ghcr.io/${{ github.repository_owner }}/frigate-xdna"
+          TAG="xdna1-experimental-$(git rev-parse --short HEAD)"
+          docker tag xdna-appliance:ci "$IMAGE:$TAG"
+          OUT="$(docker push "$IMAGE:$TAG" 2>&1)"
+          echo "$OUT" | tail -2
+          D="$(echo "$OUT" | grep -oE 'digest:[[:space:]]*sha256:[0-9a-f]+' | tail -1 | grep -oE 'sha256:[0-9a-f]+')"
+          test -n "$D" || { echo "no digest in push output"; exit 1; }
+          {
+            echo "pushed=true"
+            echo "digest=$D"
+            echo "image=$IMAGE@$D"
+          } >> "$GITHUB_OUTPUT"
+          echo "pinned: $IMAGE@$D" >> "$GITHUB_STEP_SUMMARY"
+          docker logout ghcr.io
+
+  xdna1-offline-compile:
+    name: XDNA2 (npu2) offline compile + stream validation (device-free)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build packaging/xdna1/Dockerfile
+        run: docker build -f packaging/xdna1/Dockerfile -t xdna-appliance:ci .
+      - name: Fetch the public evidence models (hash-checked)
+        run: |
+          set -eu
+          # the assets live in the upstream repo: a fork pushing to its
+          # own main must still fetch the same public evidence files
+          BASE="https://github.com/mitchins/frigate-xdna/releases/download/evidence/yolov9-320-exports"
+          curl -fsSL -o yolov9-t-320.onnx "$BASE/yolov9-t-320.onnx"
+          curl -fsSL -o yolov9-c-320.onnx "$BASE/yolov9-c-320.onnx"
+          echo "338ba4addc585da4d19ca59624cc51d9ff8aa8ef1e7675b5b5f9e456fa5ea4ce  yolov9-t-320.onnx" | sha256sum -c -
+          echo "c7009a1cf132aa2659214b9143f9d5d580da3e95e82b9b39baaa94d7d485c3d4  yolov9-c-320.onnx" | sha256sum -c -
+      - name: Compile T320 and C320 for npu2 inside the built image (no device)
+        run: |
+          set -eu -o pipefail
+          # the image runs as uid 10001: world-writable scratch so the
+          # container can create its segment workdirs
+          mkdir -p out work && chmod 777 out work
+          : > compile-evidence.txt
+          for m in t c; do
+            SRC="/repo/yolov9-$m-320.onnx"
+            # scratch is owned by the image's uid: clean it as that user
+            docker run --rm --entrypoint /bin/sh \
+              -v "$PWD/work:/work" -v "$PWD/out:/out" \
+              xdna-appliance:ci -c 'rm -rf /work/* /out/*'
+            echo "=== $m: FXDNA_XDNA1_TARGET=npu2, compiler argv ends in: npu2" | tee -a compile-evidence.txt
+            START=$(date +%s)
+            docker run --rm \
+              --entrypoint /opt/fxdna/compile-venv/bin/python \
+              -v "$PWD:/repo:ro" -v "$PWD/out:/out" -v "$PWD/work:/work" \
+              -e FXDNA_XDNA1_TARGET=npu2 -e FXDNA_XDNA1_JOBS=4 \
+              xdna-appliance:ci \
+              -m frigate_xdna.backends.xdna1.compile_model \
+                "$SRC" /work /out/model.rai 4 npu2 2>&1 | tee "compile-$m.log"
+            END=$(date +%s)
+            test -f out/model.rai
+            {
+              echo "compiler wall_s: $((END - START))"
+              grep -E '"phase": "(PLANNED|DONE)"' "compile-$m.log" || true
+              sha256sum out/model.rai | sed 's#out/model.rai#model.rai#'
+            } | tee -a compile-evidence.txt
+            cp out/model.rai "model-$m-npu2.rai"
+            # stream simulator against the exact compiled streams
+            docker run --rm --entrypoint /opt/fxdna/venv/bin/python \
+              -v "$PWD:/repo:ro" -v "$PWD/work:/work:ro" \
+              xdna-appliance:ci \
+              /repo/tools/xdna1/check_stream.py /work "$SRC" | tee "check-stream-$m.log"
+            echo "check_stream problems: $(grep -cE '[1-9][0-9]* problems' "check-stream-$m.log" || true)" | tee -a compile-evidence.txt
+            # manifest target + stream members + weight byte count
+            docker run --rm --entrypoint /opt/fxdna/venv/bin/python \
+              -v "$PWD:/repo:ro" -v "$PWD/out:/out:ro" \
+              xdna-appliance:ci \
+              /repo/tools/xdna1/validate_offline_artifact.py /out/model.rai npu2 | tee -a compile-evidence.txt
+          done
+      - name: Upload compile evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: xdna2-npu2-compile-evidence
+          path: |
+            compile-evidence.txt
+            compile-t.log
+            compile-c.log
+            check-stream-t.log
+            check-stream-c.log
+          retention-days: 90

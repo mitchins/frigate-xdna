@@ -16,6 +16,7 @@ class DeviceProfile:
     dev: str  # mlir-aie device name
     target_profile: str  # hashed into the compile key
     compat_id: str  # bound to each artifact; bump when the layout changes
+    pci_id: str = ""  # PCI vendor:device of the physical part (runtime gate)
     cols: int = 4  # AIE columns a design spans
     mmul: tuple[int, int, int] = MMUL
     max_inflight_bds: int = 14  # live shim buffer descriptors per column
@@ -27,9 +28,11 @@ PROFILES = {
     p.dev: p
     for p in (
         DeviceProfile(
-            "npu", "xdna1-aie2-phoenix-npu1-4col", "xdna1-artifact-v2"
+            "npu", "xdna1-aie2-phoenix-npu1-4col", "xdna1-artifact-v2",
+            pci_id="1022:1502",
         ),
-        DeviceProfile("npu2", "xdna2-aie2p-npu2-4col", "xdna2-artifact-v2"),
+        DeviceProfile("npu2", "xdna2-aie2p-npu2-4col", "xdna2-artifact-v2",
+                      pci_id="1022:17f0"),
     )
 }
 

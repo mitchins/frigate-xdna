@@ -88,13 +88,17 @@ class NativeWorker:
     def spawn(cls, worker_bin: str, lib_dirs: list[str],
               xrt_root: str | None = None,
               worker_argv: tuple[str, ...] = (),
-              use_shm: bool = False) -> NativeWorker:
+              use_shm: bool = False,
+              extra_env: dict | None = None) -> NativeWorker:
         """Spawn the worker with a private socketpair on an inherited fd.
 
         FlexML resolves XRT via XILINX_XRT (not just LD_LIBRARY_PATH);
         without it Model creation fails before ever touching the device.
         worker_argv carries extra fixture flags in tests only;
         production always passes none (the child env stays minimal).
+        extra_env extends that minimal env for backends that need
+        runtime-gate facts in the child (e.g. the XDNA1 backend's
+        configured device); the vendor path passes none.
         """
         if not os.path.isfile(worker_bin) or not os.access(worker_bin,
                                                             os.X_OK):
@@ -107,6 +111,8 @@ class NativeWorker:
             env = {"PATH": "/usr/bin:/bin",
                    "LD_LIBRARY_PATH": ":".join(lib_dirs),
                    "XILINX_XRT": xrt_root or worker_xrt_root()}
+            if extra_env:
+                env.update(extra_env)
             pass_fds: tuple[int, ...] = (fdno,)
             if shm_fd is not None:
                 env["FXDNA_SHM_FD"] = str(shm_fd)
