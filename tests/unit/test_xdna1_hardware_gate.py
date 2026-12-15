@@ -19,6 +19,31 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(
 
 BDFS = {"accel0": "0000:c3:00.1", "accel1": "0000:c4:00.1"}
 
+_NODE_DIRS = []
+
+
+def absent_node() -> str:
+    """A configured-device path named accel0 that does not exist, even
+    on a host that has the real device."""
+    d = node()
+    import shutil
+    shutil.rmtree(os.path.dirname(d))
+    return d
+
+
+def node(name="accel0"):
+    """A configured-device path that exists and is accessible, with the
+    basename the sysfs device is matched on. The gate refuses a node
+    that is absent or inaccessible, so accepted-path tests need one."""
+    import tempfile
+    d = tempfile.mkdtemp(prefix="fx-hwnode-")
+    path = os.path.join(d, name)
+    with open(path, "wb"):
+        pass
+    os.chmod(path, 0o666)
+    _NODE_DIRS.append(d)
+    return path
+
 
 def sysfs(pci_by_name):
     """Fake sysfs root: /sys/class/accel/<name>/device is a symlink to
@@ -116,21 +141,21 @@ class HardwareGateTest(unittest.TestCase):
     def test_xdna1_device_accepts_npu_target(self):
         root = sysfs({"accel0": hardware.TARGET_PCI["npu"]})
         self.assertEqual(
-            hardware.check_ready("npu", "/dev/accel/accel0", root),
+            hardware.check_ready("npu", node(), root),
             hardware.TARGET_PCI["npu"])
 
     def test_xdna2_device_accepts_npu2_target(self):
         root = sysfs({"accel0": hardware.TARGET_PCI["npu2"]})
         self.assertEqual(
-            hardware.check_ready("npu2", "/dev/accel/accel0", root),
+            hardware.check_ready("npu2", node(), root),
             hardware.TARGET_PCI["npu2"])
 
     def test_cross_generation_mismatches_refused(self):
         x1 = sysfs({"accel0": hardware.TARGET_PCI["npu"]})
         x2 = sysfs({"accel0": hardware.TARGET_PCI["npu2"]})
         for target, root, device in (
-                ("npu2", x1, "/dev/accel/accel0"),   # npu2 artifact, XDNA1 hw
-                ("npu", x2, "/dev/accel/accel0")):   # npu artifact, XDNA2 hw
+                ("npu2", x1, node()),   # npu2 artifact, XDNA1 hw
+                ("npu", x2, node())):   # npu artifact, XDNA2 hw
             with self.assertRaises(hardware.HardwareRefused) as ctx:
                 hardware.check_ready(target, device, root)
             self.assertEqual(ctx.exception.reason, "MISMATCHED", target)
@@ -138,26 +163,26 @@ class HardwareGateTest(unittest.TestCase):
     def test_missing_device_refused(self):
         root = sysfs({})
         with self.assertRaises(hardware.HardwareRefused) as ctx:
-            hardware.check_ready("npu", "/dev/accel/accel0", root)
+            hardware.check_ready("npu", node(), root)
         self.assertEqual(ctx.exception.reason, "MISSING")
 
     def test_unknown_pci_refused(self):
         root = sysfs({"accel0": "8086:1234"})
         with self.assertRaises(hardware.HardwareRefused) as ctx:
-            hardware.check_ready("npu", "/dev/accel/accel0", root)
+            hardware.check_ready("npu", node(), root)
         self.assertEqual(ctx.exception.reason, "UNSUPPORTED")
 
     def test_unidentifiable_device_refused(self):
         root = sysfs({"accel0": None})
         with self.assertRaises(hardware.HardwareRefused) as ctx:
-            hardware.check_ready("npu", "/dev/accel/accel0", root)
+            hardware.check_ready("npu", node(), root)
         self.assertEqual(ctx.exception.reason, "UNIDENTIFIABLE")
 
     def test_ambiguous_devices_refused(self):
         pci1 = hardware.TARGET_PCI["npu"]
         root = sysfs({"accel0": pci1, "accel1": pci1})
         with self.assertRaises(hardware.HardwareRefused) as ctx:
-            hardware.check_ready("npu", "/dev/accel/accel0", root)
+            hardware.check_ready("npu", node(), root)
         self.assertEqual(ctx.exception.reason, "AMBIGUOUS")
 
     def test_configured_device_not_present_refused(self):
@@ -207,9 +232,10 @@ class PipelineGateTest(unittest.TestCase):
         npu_pipeline.pyxrt = self.fake
         self.addCleanup(setattr, npu_pipeline, "pyxrt", self.old)
 
-    def _pipeline(self, target, sys_root, device="/dev/accel/accel0"):
+    def _pipeline(self, target, sys_root, device=None):
         import numpy as np
 
+        device = device or node()
         class FakeP:
             w_elems = 0
             act_elems = 0
@@ -225,17 +251,19 @@ class PipelineGateTest(unittest.TestCase):
     def test_rejected_cases_make_zero_hardware_calls(self):
         cases = [
             ("npu2", sysfs({"accel0": hardware.TARGET_PCI["npu"]}),
-             "/dev/accel/accel0"),                       # cross-generation
+             node()),                                   # cross-generation
             ("npu", sysfs({"accel0": hardware.TARGET_PCI["npu2"]}),
-             "/dev/accel/accel0"),                       # cross-generation
-            ("npu", sysfs({}), "/dev/accel/accel0"),     # missing
+             node()),                                   # cross-generation
+            ("npu", sysfs({}), node()),                 # missing device
             ("npu", sysfs({"accel0": "8086:1234"}),
-             "/dev/accel/accel0"),                       # unknown
+             node()),                                   # unknown
             ("npu", sysfs({"accel0": hardware.TARGET_PCI["npu"],
                            "accel1": hardware.TARGET_PCI["npu"]}),
-             "/dev/accel/accel0"),                       # ambiguous
+             node()),                                   # ambiguous
             ("npu", sysfs({"accel0": hardware.TARGET_PCI["npu"]}),
-             "/dev/accel/accel1"),                       # configured absent
+             node("accel1")),                           # configured absent
+            ("npu", sysfs({"accel0": hardware.TARGET_PCI["npu"]}),
+             absent_node()),                           # node not passed
         ]
         for target, root, device in cases:
             self.rec.calls.clear()
@@ -291,6 +319,30 @@ class PipelineGateTest(unittest.TestCase):
             self._pipeline("npu", root)
         self.assertEqual(ctx.exception.reason, "MISMATCHED")
         self.assertNotIn("xclbin", self.rec.calls)
+
+    def test_sysfs_visible_but_node_missing_is_refused(self):
+        # a container can see the host's sysfs without the device node
+        # being passed through: PCI identity alone must not pass. Use
+        # a path that is absent even on a host that has the device.
+        import shutil
+        root = sysfs({"accel0": hardware.TARGET_PCI["npu"]})
+        d = node()                       # a file named accel0
+        shutil.rmtree(os.path.dirname(d))
+        with self.assertRaises(hardware.HardwareRefused) as ctx:
+            hardware.check_ready("npu", d, root)   # now absent
+        self.assertEqual(ctx.exception.reason, "MISSING")
+        self.assertIn("does not exist", str(ctx.exception))
+
+    def test_node_not_accessible_is_refused(self):
+        root = sysfs({"accel0": hardware.TARGET_PCI["npu"]})
+        p = node()
+        os.chmod(p, 0o000)
+        self.addCleanup(os.chmod, p, 0o666)
+        if os.access(p, os.R_OK | os.W_OK):  # running as root
+            self.skipTest("root bypasses permission bits")
+        with self.assertRaises(hardware.HardwareRefused) as ctx:
+            hardware.check_ready("npu", p, root)
+        self.assertEqual(ctx.exception.reason, "MISSING")
 
     def test_sysfs_bdf_matches_xrt_format(self):
         root = sysfs({"accel0": hardware.TARGET_PCI["npu"]})

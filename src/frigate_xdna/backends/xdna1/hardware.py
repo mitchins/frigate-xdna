@@ -79,7 +79,10 @@ def check_ready(target: str, configured_device: str,
     `configured_device` is the configured accelerator path (e.g.
     /dev/accel/accel0). Raises HardwareRefused with a stable .reason:
 
-    MISSING        no accelerator device node / sysfs entry
+    MISSING        no accelerator device, or the configured device
+                   node is absent or not accessible (a container can
+                   see the host's sysfs without the node being passed
+                   through: PCI identity alone does not prove access)
     UNIDENTIFIABLE the device exists but its PCI id is unreadable
     AMBIGUOUS      more than one accelerator device (which one would
                    XRT device 0 be? never guessed)
@@ -124,6 +127,19 @@ def check_ready(target: str, configured_device: str,
             "MISMATCHED",
             f"accelerator {name} is {pci} but the artifact targets "
             f"{target} ({expected})")
+    # sysfs can be visible in a container whose device node was never
+    # passed through: the node must exist and be accessible, or XRT
+    # has nothing to open. A stat-level check only; nothing is opened.
+    node = (configured_device or "").strip() or "/dev/accel/accel0"
+    if not os.path.exists(node):
+        raise HardwareRefused(
+            "MISSING",
+            f"accelerator {name} is {pci} but the device node {node} "
+            "does not exist here; pass the device through")
+    if not os.access(node, os.R_OK | os.W_OK):
+        raise HardwareRefused(
+            "MISSING",
+            f"device node {node} is not accessible to this user")
     return pci
 
 

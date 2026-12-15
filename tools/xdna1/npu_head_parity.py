@@ -38,7 +38,8 @@ Exit codes are kept unambiguous on purpose:
          library
   2  environment/usage error, nothing compared (bad arguments, missing
          package, missing or unreadable artifact, opt-in not matching
-         the artifact)
+         the artifact, or the hardware gate refusing: device absent,
+         not passed through, mismatched or ambiguous)
 
 A run that exits 2 has produced no parity result at all and must not
 be recorded as one.
@@ -96,19 +97,39 @@ def packaged_hostpass() -> tuple[str, str]:
     return so, file_sha256(so)
 
 
-def compare_heads(expected, npu_heads, ort_heads, rtol):
-    """Per-head comparison against the expected list.
+def _check_head(h, got, want, rtol):
+    """One head. Returns (ok, relative_deviation, line); the deviation
+    is 0.0 for any failure that has no meaningful number."""
+    if got.shape != want.shape:
+        return False, 0.0, f"head {h}: SHAPE {got.shape} != ORT {want.shape}"
+    if not np.isfinite(want).all():
+        return False, 0.0, f"head {h}: NONFINITE in the ORT reference"
+    if not np.isfinite(got).all():
+        return False, 0.0, f"head {h}: NONFINITE on the NPU"
+    diff = float(np.max(np.abs(got - want)))
+    scale = float(np.max(np.abs(want)))
+    # an all-zero reference has no relative scale: fall back to the
+    # absolute difference rather than dividing by ~0
+    rel = diff / scale if scale > 0.0 else diff
+    good = rel <= rtol
+    return good, rel, (f"head {h[-28:]:28s} shape {str(want.shape):20s} "
+                       f"max|diff| {diff:.3e} rel {rel:.3e} "
+                       f"{'ok' if good else 'OVER'}")
 
-    Returns (all_ok, worst_relative_deviation, lines). A head that is
-    expected but missing from either side, non-finite on either side,
-    or out of tolerance fails the run.
+
+def compare_heads(expected, npu_heads, ort_heads, rtol):
+    """Compare every expected head. Returns (all_ok,
+    worst_relative_deviation, lines).
+
+    A head that is expected but missing from either side, non-finite
+    on either side, or out of tolerance fails the run. An empty
+    expected list is a failure too: an empty loop would otherwise fall
+    through with the result untouched.
     """
     ok = True
     worst_rel = 0.0
     lines = []
     if not expected:
-        # no heads is never a pass: an empty loop would fall through
-        # with ok untouched
         return False, 0.0, ["no expected heads: nothing to compare"]
     for h in expected:
         if h not in npu_heads or h not in ort_heads:
@@ -116,89 +137,74 @@ def compare_heads(expected, npu_heads, ort_heads, rtol):
                          f"(npu={h in npu_heads}, ort={h in ort_heads})")
             ok = False
             continue
-        got = np.asarray(npu_heads[h], dtype=np.float64)
-        want = np.asarray(ort_heads[h], dtype=np.float64)
-        if got.shape != want.shape:
-            lines.append(f"head {h}: SHAPE {got.shape} != ORT {want.shape}")
-            ok = False
-            continue
-        if not np.isfinite(want).all():
-            lines.append(f"head {h}: NONFINITE in the ORT reference")
-            ok = False
-            continue
-        if not np.isfinite(got).all():
-            lines.append(f"head {h}: NONFINITE on the NPU")
-            ok = False
-            continue
-        diff = float(np.max(np.abs(got - want)))
-        scale = float(np.max(np.abs(want)))
-        rel = diff / scale if scale > 0.0 else diff
-        worst_rel = max(worst_rel, rel)
-        good = rel <= rtol
+        good, rel, line = _check_head(
+            h, np.asarray(npu_heads[h], dtype=np.float64),
+            np.asarray(ort_heads[h], dtype=np.float64), rtol)
         ok = ok and good
-        lines.append(f"head {h[-28:]:28s} shape {str(want.shape):20s} "
-                     f"max|diff| {diff:.3e} rel {rel:.3e} "
-                     f"{'ok' if good else 'OVER'}")
+        worst_rel = max(worst_rel, rel)
+        lines.append(line)
     return ok, worst_rel, lines
 
 
-def main():
-    if len(sys.argv) != 4:
+def resolve_inputs(argv):
+    """Arguments and environment, resolved once.
+
+    Returns (dict, exit_code). A nonzero exit code is an environment
+    or usage error: nothing has been compared, so it is never 1. Paths
+    are resolved to absolute, normalized form here, at the entry
+    point, before any file is opened.
+
+    The opt-in must be stated and must equal the artifact's target
+    before anything is loaded: from_artifact enforces it too, and it
+    is kept in the record so the evidence shows which target was
+    asked for.
+    """
+    if len(argv) != 3:
         print("usage: npu_head_parity.py ARTIFACT MODEL.onnx OUT.npz",
               file=sys.stderr)
-        return 2
-    artifact, model_path, out_npz = sys.argv[1:4]
+        return None, 2
+    artifact, model_path, out_npz = (os.path.realpath(a) for a in argv)
     opt_in = os.environ.get("FXDNA_XDNA1_TARGET")
-    rtol = float(os.environ.get("FXDNA_NPU_RTOL", "5e-2"))
-
-    # Unreadable inputs are environment errors, not parity results:
-    # nothing has been compared, so the exit code must not read FAIL.
     for path in (artifact, model_path):
         if not os.path.isfile(path):
             print(f"environment error: {path!r} is not a file",
                   file=sys.stderr)
-            return 2
-
-    # opt-in must be stated and must match the artifact before anything
-    # is loaded: from_artifact enforces it too, and it is recorded here
-    # so the evidence shows which target was asked for
+            return None, 2
     try:
         manifest, members = plan_io.read(artifact)
     except Exception as e:
         print(f"environment error: artifact {artifact!r} is unreadable: "
               f"{type(e).__name__}: {e}", file=sys.stderr)
-        return 2
+        return None, 2
     target = manifest.get("target")
     if target not in hardware.TARGET_PCI:
         print(f"FAIL: artifact target {target!r} is not a known target")
-        return 1
+        return None, 1
     if opt_in != target:
         print(f"environment error: FXDNA_XDNA1_TARGET={opt_in!r} but the "
               f"artifact targets {target!r}; set the opt-in to match "
               "(serving requires the same)", file=sys.stderr)
-        return 2
-    try:
-        so_path, so_sha = packaged_hostpass()
-    except Exception as e:
-        print(f"FAIL: {e}")
-        return 1
+        return None, 2
+    return {"artifact": artifact, "model_path": model_path,
+            "out_npz": out_npz, "opt_in": opt_in, "target": target,
+            "manifest": manifest, "members": members,
+            "rtol": float(os.environ.get("FXDNA_NPU_RTOL", "5e-2"))}, 0
 
+
+def source_input(model_path):
+    """(input_name, size) of the full source model: the single graph
+    input that is not an initializer, and its spatial size."""
     model = shape_inference.infer_shapes(onnx.load(model_path))
     inits = {t.name for t in model.graph.initializer}
     in_name = next(i.name for i in model.graph.input if i.name not in inits)
     size = int(model.graph.input[0].type.tensor_type.shape.dim[2].dim_value)
+    return in_name, size
 
-    pipe, _ = npu_pipeline.NpuPipeline.from_artifact(artifact)
-    expected = sorted(h.name for h in pipe.head.get_inputs())
-    if not expected:
-        print("FAIL: the detect head declares no inputs; nothing to compare")
-        return 1
 
-    rng = np.random.default_rng(SEED)
-    x_chw = rng.uniform(0.0, 1.0, (1, 3, size, size)).astype(np.float32)
-    npu_heads = pipe.head_inputs_native(x_chw)
-    extra = sorted(set(npu_heads) - set(expected))
-
+def ort_reference(model_path, in_name, expected, x_chw):
+    """ONNX Runtime (CPU) run of the full source model on x_chw with
+    every expected head exposed as a graph output."""
+    model = shape_inference.infer_shapes(onnx.load(model_path))
     m2 = onnx.ModelProto()
     m2.CopyFrom(model)
     have = {o.name for o in m2.graph.output}
@@ -209,7 +215,48 @@ def main():
     so.intra_op_num_threads = 4
     sess = ort.InferenceSession(m2.SerializeToString(), so,
                                 providers=["CPUExecutionProvider"])
-    ort_heads = dict(zip(expected, sess.run(expected, {in_name: x_chw})))
+    return dict(zip(expected, sess.run(expected, {in_name: x_chw})))
+
+
+def write_evidence(path, record, x_chw, names, npu_heads, ort_heads):
+    np.savez(path, input=x_chw, names=np.array(names),
+             record=np.array(repr(record)),
+             **{f"npu_{h}": npu_heads[h] for h in names if h in npu_heads},
+             **{f"ort_{h}": ort_heads[h] for h in names if h in ort_heads})
+    print("evidence:", path)
+
+
+def main():
+    inputs, code = resolve_inputs(sys.argv[1:])
+    if inputs is None:
+        return code
+    try:
+        so_path, so_sha = packaged_hostpass()
+    except Exception as e:
+        print(f"FAIL: {e}")
+        return 1
+
+    artifact, model_path = inputs["artifact"], inputs["model_path"]
+    opt_in, target, rtol = inputs["opt_in"], inputs["target"], inputs["rtol"]
+    try:
+        pipe, _ = npu_pipeline.NpuPipeline.from_artifact(artifact)
+    except hardware.HardwareRefused as e:
+        # the gate refused before any xclbin registration or hardware
+        # context: nothing was compared, so this is not a parity FAIL
+        print(f"environment error: hardware gate refused [{e.reason}]: {e}",
+              file=sys.stderr)
+        return 2
+    expected = sorted(h.name for h in pipe.head.get_inputs())
+    if not expected:
+        print("FAIL: the detect head declares no inputs; nothing to compare")
+        return 1
+
+    in_name, size = source_input(model_path)
+    x_chw = np.random.default_rng(SEED).uniform(
+        0.0, 1.0, (1, 3, size, size)).astype(np.float32)
+    npu_heads = pipe.head_inputs_native(x_chw)
+    extra = sorted(set(npu_heads) - set(expected))
+    ort_heads = ort_reference(model_path, in_name, expected, x_chw)
 
     ok, worst_rel, lines = compare_heads(expected, npu_heads, ort_heads,
                                          rtol)
@@ -218,6 +265,7 @@ def main():
               f"declare: {extra}")
         ok = False
 
+    members = inputs["members"]
     record = {
         "target": target,
         "opt_in": opt_in,
@@ -225,7 +273,7 @@ def main():
         "device_bdf": pipe.hw_bdf,
         "artifact_sha256": file_sha256(artifact),
         "source_onnx_sha256": file_sha256(model_path),
-        "manifest_source_sha256": manifest.get("source_sha256"),
+        "manifest_source_sha256": inputs["manifest"].get("source_sha256"),
         "xclbin_sha256": sha256(members["model.xclbin"]),
         "head_onnx_sha256": sha256(members["head.onnx"]),
         "weights_sha256": sha256(members["weights.bf16"]),
@@ -250,13 +298,9 @@ def main():
         print(f"{k}: {record[k]}")
     print(f"heads compared {len(expected)} | worst relative deviation "
           f"{worst_rel:.3e} vs {rtol:.1e} -> {record['result']}")
-
-    names = sorted(set(expected) | set(npu_heads))
-    np.savez(out_npz, input=x_chw, names=np.array(names),
-             record=np.array(repr(record)),
-             **{f"npu_{h}": npu_heads[h] for h in names if h in npu_heads},
-             **{f"ort_{h}": ort_heads[h] for h in names if h in ort_heads})
-    print("evidence:", out_npz)
+    write_evidence(inputs["out_npz"], record, x_chw,
+                   sorted(set(expected) | set(npu_heads)), npu_heads,
+                   ort_heads)
     return 0 if ok else 1
 
 
