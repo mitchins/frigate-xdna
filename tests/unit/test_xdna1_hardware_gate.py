@@ -161,28 +161,28 @@ class HardwareGateTest(unittest.TestCase):
             self.assertEqual(ctx.exception.reason, "MISMATCHED", target)
 
     def test_missing_device_refused(self):
-        root = sysfs({})
+        root, dev = sysfs({}), node()
         with self.assertRaises(hardware.HardwareRefused) as ctx:
-            hardware.check_ready("npu", node(), root)
+            hardware.check_ready("npu", dev, root)
         self.assertEqual(ctx.exception.reason, "MISSING")
 
     def test_unknown_pci_refused(self):
-        root = sysfs({"accel0": "8086:1234"})
+        root, dev = sysfs({"accel0": "8086:1234"}), node()
         with self.assertRaises(hardware.HardwareRefused) as ctx:
-            hardware.check_ready("npu", node(), root)
+            hardware.check_ready("npu", dev, root)
         self.assertEqual(ctx.exception.reason, "UNSUPPORTED")
 
     def test_unidentifiable_device_refused(self):
-        root = sysfs({"accel0": None})
+        root, dev = sysfs({"accel0": None}), node()
         with self.assertRaises(hardware.HardwareRefused) as ctx:
-            hardware.check_ready("npu", node(), root)
+            hardware.check_ready("npu", dev, root)
         self.assertEqual(ctx.exception.reason, "UNIDENTIFIABLE")
 
     def test_ambiguous_devices_refused(self):
         pci1 = hardware.TARGET_PCI["npu"]
-        root = sysfs({"accel0": pci1, "accel1": pci1})
+        root, dev = sysfs({"accel0": pci1, "accel1": pci1}), node()
         with self.assertRaises(hardware.HardwareRefused) as ctx:
-            hardware.check_ready("npu", node(), root)
+            hardware.check_ready("npu", dev, root)
         self.assertEqual(ctx.exception.reason, "AMBIGUOUS")
 
     def test_configured_device_not_present_refused(self):

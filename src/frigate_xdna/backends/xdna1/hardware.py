@@ -30,6 +30,7 @@ from ... import npu_profiles
 TARGET_PCI = {dev: p.pci_id
               for dev, p in npu_profiles.PROFILES.items() if p.pci_id}
 ACCEL_CLASS = "class/accel"
+DEFAULT_ACCEL = "/dev/accel/accel0"
 
 
 class HardwareRefused(RuntimeError):
@@ -108,7 +109,7 @@ def check_ready(target: str, configured_device: str,
             "opens")
     name, pci = devices[0]
     want_name = os.path.basename((configured_device or "").strip()
-                                 or "/dev/accel/accel0")
+                                 or DEFAULT_ACCEL)
     if name != want_name:
         raise HardwareRefused(
             "MISMATCHED",
@@ -130,7 +131,7 @@ def check_ready(target: str, configured_device: str,
     # sysfs can be visible in a container whose device node was never
     # passed through: the node must exist and be accessible, or XRT
     # has nothing to open. A stat-level check only; nothing is opened.
-    node = (configured_device or "").strip() or "/dev/accel/accel0"
+    node = (configured_device or "").strip() or DEFAULT_ACCEL
     if not os.path.exists(node):
         raise HardwareRefused(
             "MISSING",
@@ -158,7 +159,7 @@ def _norm_bdf(bdf: str) -> str:
 def sysfs_bdf(sys_root: str, configured_device: str) -> str | None:
     """PCI BDF of the configured accelerator from sysfs (device symlink)."""
     name = os.path.basename((configured_device or "").strip()
-                            or "/dev/accel/accel0")
+                            or DEFAULT_ACCEL)
     link = os.path.join(sys_root, ACCEL_CLASS, name, "device")
     try:
         return _norm_bdf(os.path.basename(os.readlink(link)))

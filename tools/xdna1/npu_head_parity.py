@@ -79,7 +79,9 @@ def sha256(data: bytes) -> str:
 
 
 def file_sha256(path: str) -> str:
-    with open(path, "rb") as f:
+    # resolve at the sink as well: the operator names these files and
+    # this is the only place they are opened for hashing
+    with open(os.path.realpath(path), "rb") as f:
         return sha256(f.read())
 
 
