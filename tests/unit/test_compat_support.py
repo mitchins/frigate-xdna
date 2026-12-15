@@ -296,9 +296,16 @@ class CompatibilityDocTest(unittest.TestCase):
         detail = self._detail("O-004")
         for literal in ("03.05", "1.0.0.2", "7.0.14-14-pve",
                         "4612EC552523E4C8FB4B5E5", "1.1.2.65",
+                        "c7009a1cf132aa2659214b9143f9d5d580da3"
+                        "e95e82b9b39baaa94d7d485c3d4",
+                        "ebb8220f4a568778391025a2a4a858a306915cd3"
+                        "6c032da887efab3f2d3858ae",
                         "13.7 ms", "14.3 ms", "910/910",
                         "SIGKILL", "intentional"):
             self.assertIn(literal, detail)
+        # identities are never truncated with an ellipsis in a record
+        self.assertNotRegex(detail, r"[0-9a-f]{8}…")
+        self.assertNotRegex(self._detail("O-005"), r"[0-9a-f]{8}…")
 
     def test_every_detail_record_is_self_contained(self):
         for oid in ("O-001", "O-002", "O-003", "O-004", "O-005"):
@@ -322,8 +329,11 @@ class CompatibilityDocTest(unittest.TestCase):
                         "7.0.14-14-pve", "4612EC552523E4C8FB4B5E5",
                         "1.1.2.65", "1022:17f0", "0x11", "f111:000a",
                         "2f5707627127dc8eb3fc4b3da8c9e443a3e828a6",
-                        "c7009a1c", "ebb8220f", "918 submitted / 918",
-                        "13.54 ms"):
+                        "c7009a1cf132aa2659214b9143f9d5d580da3"
+                        "e95e82b9b39baaa94d7d485c3d4",
+                        "ebb8220f4a568778391025a2a4a858a306915cd3"
+                        "6c032da887efab3f2d3858ae",
+                        "918 submitted / 918", "13.54 ms"):
             self.assertIn(literal, detail)
         # honest scope: one run, not a soak; unseen contexts unknown
         self.assertIn("not a soak", detail)

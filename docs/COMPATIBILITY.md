@@ -262,8 +262,9 @@ frigate-xdna
   image digest:      development image, not a release digest
 
 Model
-  family/variant:   YOLOv9-C (public export), source sha256
-                    c7009a1c…, compile key ebb8220f…
+  family/variant:   YOLOv9-C (public export)
+  source sha256:    c7009a1cf132aa2659214b9143f9d5d580da3e95e82b9b39baaa94d7d485c3d4
+  compile key:      ebb8220f4a568778391025a2a4a858a306915cd36c032da887efab3f2d3858ae
   resolution:       320
 
 Test/workload
@@ -328,8 +329,9 @@ frigate-xdna
   image digest:      development image, not a release digest
 
 Model
-  family/variant:   YOLOv9-C (public export), source sha256
-                    c7009a1c…, compile key ebb8220f…
+  family/variant:   YOLOv9-C (public export)
+  source sha256:    c7009a1cf132aa2659214b9143f9d5d580da3e95e82b9b39baaa94d7d485c3d4
+  compile key:      ebb8220f4a568778391025a2a4a858a306915cd36c032da887efab3f2d3858ae
   resolution:       320
 
 Test/workload
