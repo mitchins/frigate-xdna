@@ -93,7 +93,7 @@ this task:
   `../../src` `sys.path` insert is removed so a checkout cannot shadow the
   installed package. Verified in the runtime image: the worker's resolver
   picks `/opt/fxdna/venv/.../backends/xdna1/libhostpass.so`
-  (`sha256 467ec523…`, root 0755), not a cache build.
+  (`sha256 467ec523b38854f1871df33ab090490bdff0127648f13edbfb8d06e89a582fcf`, root 0755), not a cache build.
 - Exit codes are unambiguous: environment/usage errors exit 2 with a
   message (never a traceback with exit 1); exit 1 is reserved for a
   compared FAIL.
@@ -109,11 +109,11 @@ build — compiled, simulated and validated **in that image by digest**:
 
 | | T320 | C320 |
 |---|---|---|
-| source SHA-256 | `338ba4ad…5ea4ce` | `c7009a1c…485c3d4` |
+| source SHA-256 | `338ba4addc585da4d19ca59624cc51d9ff8aa8ef1e7675b5b5f9e456fa5ea4ce` | `c7009a1cf132aa2659214b9143f9d5d580da3e95e82b9b39baaa94d7d485c3d4` |
 | compiler argv target | `npu2` | `npu2` |
 | DONE-line target / wall | `npu2` / 9.6 s | `npu2` / 13.6 s |
-| xclbin SHA-256 | `ed4d2e7c…0e98` | `fb172ecd…f094` |
-| artifact SHA-256 / bytes | `77fb2384…441e` / 7,966,720 | `f69f2d9f…fa17` / 54,568,960 |
+| xclbin SHA-256 | `ed4d2e7c63329e65efb7d3cb9444deadb36ecb12c7b779a03dfcc1336ccb0e98` | `fb172ecda9bfb54cb7136c127e7500a2f85cce02e4b023a5b17f29ae2be8f094` |
+| artifact SHA-256 / bytes | `77fb2384f9485ac9974699d415073448d512a4a1806b4b9aee5b980f598f441e` / 7,966,720 | `f69f2d9fa4788097b772dfec2eabd90e7418ad4c63e441de545b894c89d4fa17` / 54,568,960 |
 | stream simulator | exit 0, 10/10 segments, 0 problems | exit 0, 15/15 segments, 0 problems |
 | validator (expect npu2) | VALID target=npu2, 185 layers, 3,474,432 weight elems | VALID target=npu2, 163 layers, 26,598,400 weight elems |
 | validator (expect npu) | refused, exit 1 | refused, exit 1 |
