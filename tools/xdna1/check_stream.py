@@ -11,8 +11,10 @@ depths, the A split, the B broadcast and the C join, and one program per core
 that mirrors `core_fn` in `kernels/unified_gen.py` (the header tile, then per
 layer, M-block, pass, group and chunk: one A strip, `n_dx` B tiles per output
 tile, then bias tiles and C out). The host program runs in order. A start that
-finds its channel full, an await, or a free runs the array until nothing moves;
-if it still cannot go on, the sequence hangs there.
+finds its channel full or an await runs the array until nothing moves; if it
+still cannot go on, the sequence hangs there. Because `dma_free_task` does not
+wait, a freed non-token task must have completion causally proven through an
+awaited token before its channel's descriptors may be reused.
 
 Given the model, every B tile a core takes is checked against what it expects
 at that point: the header tile of its column for the next batch, or the next
@@ -176,10 +178,14 @@ class Core:
         "row",
         "a",
         "a_cap",
+        "a_done",
         "b",
         "b_cap",
+        "b_done",
         "c_n",
         "c_cap",
+        "c_deps",
+        "pending_deps",
         "gen",
         "at_header",
         "batches",
@@ -191,13 +197,34 @@ class Core:
     def __init__(self, col, row, a_cap, b_cap, c_cap):
         self.col, self.row = col, row
         self.a, self.b = deque(), deque()  # L1 objects (B: W offset of each tile)
+        self.a_done, self.b_done = deque(), deque()  # last object's source Task
         self.a_cap, self.b_cap, self.c_cap = a_cap, b_cap, c_cap
         self.c_n = 0  # filled C objects not yet taken by the memtile
+        self.c_deps = deque()
+        self.pending_deps = set()
         self.at_header = False
         self.batches = 0  # header tiles taken
         self.wait = None
         self.ops = 0
         self.bad_tile = False
+
+    def take_a(self):
+        self.a.popleft()
+        dt = self.a_done.popleft()
+        if dt is not None:
+            self.pending_deps.add(dt)
+
+    def take_b(self):
+        tag = self.b.popleft()
+        dt = self.b_done.popleft()
+        if dt is not None:
+            self.pending_deps.add(dt)
+        return tag
+
+    def push_c(self):
+        self.c_n += 1
+        self.c_deps.append(frozenset(self.pending_deps))
+        self.pending_deps.clear()
 
     @property
     def name(self):
@@ -211,23 +238,33 @@ class Split:
     def __init__(self, name, cap, parts):
         self.name, self.cap = name, cap
         self.buf = deque()
+        self.done_buf = deque()
         self.parts = parts  # [cursor, [cores], "a" | "b"]
+
+    def _forward_part(self, part):
+        cores, attr = part[1], part[2]
+        cap = cores[0].a_cap if attr == "a" else cores[0].b_cap
+        qs = [getattr(c, attr) for c in cores]
+        dqs = [c.a_done if attr == "a" else c.b_done for c in cores]
+        moved = False
+        while part[0] < len(self.buf) and all(len(q) < cap for q in qs):
+            idx = part[0]
+            obj = self.buf[idx]
+            dt = self.done_buf[idx]
+            for q, dq in zip(qs, dqs):
+                q.append(obj)
+                dq.append(dt)
+            part[0] += 1
+            moved = True
+        return moved
 
     def step(self):
         moved = False
-        buf = self.buf
         for part in self.parts:
-            cores, attr = part[1], part[2]
-            cap = cores[0].a_cap if attr == "a" else cores[0].b_cap
-            qs = [getattr(c, attr) for c in cores]
-            while part[0] < len(buf) and all(len(q) < cap for q in qs):
-                obj = buf[part[0]]
-                for q in qs:
-                    q.append(obj)
-                part[0] += 1
-                moved = True
-        while buf and all(p[0] > 0 for p in self.parts):
-            buf.popleft()
+            moved |= self._forward_part(part)
+        while self.buf and all(p[0] > 0 for p in self.parts):
+            self.buf.popleft()
+            self.done_buf.popleft()
             for p in self.parts:
                 p[0] -= 1
         return moved
@@ -242,13 +279,20 @@ class Join:
     def __init__(self, name, cap, cores):
         self.name, self.cap, self.cores = name, cap, cores
         self.moved = [0] * len(cores)
+        self.slot_deps = []
         self.drained = 0
+
+    def _record_slot(self, slot, deps):
+        while len(self.slot_deps) <= slot:
+            self.slot_deps.append(set())
+        self.slot_deps[slot].update(deps)
 
     def step(self):
         moved = False
         for i, c in enumerate(self.cores):
             while c.c_n and self.moved[i] - self.drained < self.cap:
                 c.c_n -= 1
+                self._record_slot(self.moved[i], c.c_deps.popleft())
                 self.moved[i] += 1
                 moved = True
         return moved
@@ -272,6 +316,8 @@ class Task:
         "done",
         "awaited",
         "freed",
+        "proven",
+        "deps",
         "arg",
     )
 
@@ -279,7 +325,8 @@ class Task:
         self.var, self.fifo, self.n, self.tags = var, fifo, n, tags
         self.token, self.arg = token, arg
         self.pos = 0
-        self.started = self.done = self.awaited = self.freed = False
+        self.started = self.done = self.awaited = self.freed = self.proven = False
+        self.deps = set()
 
 
 def _step_fill(end, t):
@@ -287,6 +334,7 @@ def _step_fill(end, t):
     while t.pos < t.n and len(end.buf) < end.cap:
         end.buf.append(t.tags[t.pos] if t.tags else None)
         t.pos += 1
+        end.done_buf.append(t if t.pos == t.n else None)
         moved = True
     return moved
 
@@ -294,7 +342,11 @@ def _step_fill(end, t):
 def _step_drain(end, t):
     take = min(end.ready(), t.n - t.pos)
     if take:
-        end.drained += take
+        for _ in range(take):
+            if end.drained < len(end.slot_deps):
+                t.deps.update(end.slot_deps[end.drained])
+                end.slot_deps[end.drained] = ()
+            end.drained += 1
         t.pos += take
         return True
     return False
@@ -304,6 +356,27 @@ class Channel:
     def __init__(self, name, end):
         self.name, self.end = name, end  # end: Split (fill) or Join (drain)
         self.queue = deque()
+        self.unproven_started = deque()
+        self.unproven_freed = []
+
+    def mark_proven(self, task):
+        if task.proven:
+            return
+        while self.unproven_started:
+            head = self.unproven_started.popleft()
+            head.proven = True
+            if head is task:
+                break
+        task.proven = True
+
+    def check_no_unproven_free(self, new_var):
+        self.unproven_freed = [u for u in self.unproven_freed if not u.proven]
+        if self.unproven_freed:
+            u = self.unproven_freed[0]
+            raise StreamError(
+                f"{new_var} on {self.name} reuses descriptors after free of "
+                f"{u.var} before completion is proven"
+            )
 
     def step(self):
         moved = False
@@ -484,7 +557,7 @@ class Simulation:
             self.errors.append(
                 f"{core.name}: expects the header tile of {want}, gets {hdr}"
             )
-        core.b.popleft()
+        core.take_b()
         core.batches += 1
         core.ops += 1
         return hdr
@@ -496,7 +569,7 @@ class Simulation:
                 core.wait = ("B", li, mb, ap)
                 yield
             for _ in range(n_dx):
-                tag = core.b.popleft()
+                tag = core.take_b()
                 if tag != nxt:
                     self._bad_tile(core, f"layer {li} pass {ap} W offset {nxt}", tag)
                 nxt += kn
@@ -512,13 +585,13 @@ class Simulation:
             while core.c_n >= core.c_cap:
                 core.wait = ("room for C", li, mb, ap)
                 yield
-            tag = core.b.popleft()
+            tag = core.take_b()
             if tag != nxt:
                 self._bad_tile(
                     core, f"layer {li} pass {ap} bias at W offset {nxt}", tag
                 )
             nxt += kn
-            core.c_n += 1
+            core.push_c()
             core.ops += 1
 
     def _run_pass(self, core, li, mb, ap, rn_p, dx, n_chunks, nxt):
@@ -528,7 +601,7 @@ class Simulation:
                     core.wait = ("A", li, mb, ap)
                     yield
                 nxt = yield from self._run_chunk_b(core, li, mb, ap, rn_p, n_dx, nxt)
-                core.a.popleft()
+                core.take_a()
                 core.ops += 1
         yield from self._run_bias_c(core, li, mb, ap, rn_p, nxt)
 
@@ -570,6 +643,11 @@ class Simulation:
                 moving |= ch.step()
         if self.fatal is not None:
             raise StreamError(self.fatal)
+
+    def prove(self, task):
+        self.channels[task.fifo].mark_proven(task)
+        for dep in task.deps:
+            self.channels[dep.fifo].mark_proven(dep)
 
     def run_until_done(self, task):
         if not task.done:
@@ -650,6 +728,7 @@ def _handle_start(sim, tasks, tvar):
         )
     t.started = True
     ch.queue.append(t)
+    ch.unproven_started.append(t)
 
 
 def _handle_wait(sim, tasks, tvar):
@@ -663,6 +742,7 @@ def _handle_wait(sim, tasks, tvar):
             f"await of {t.var} on {t.fifo} never returns. {sim.stuck()}"
         )
     t.awaited = True
+    sim.prove(t)
 
 
 def _handle_free(sim, tasks, tvar):
@@ -673,17 +753,16 @@ def _handle_free(sim, tasks, tvar):
         raise StreamError(
             f"free of {t.var} on {t.fifo} before awaiting its token"
         )
-    if not sim.run_until_done(t):
-        raise StreamError(
-            f"free of {t.var} on {t.fifo} before it finishes. {sim.stuck()}"
-        )
     t.freed = True
+    if not t.proven:
+        sim.channels[t.fifo].unproven_freed.append(t)
 
 
 def _dispatch_event(sim, tasks, errors, e):
     if e["val"]:
         t = sim.task(e)
         _check_arg(t, errors)
+        sim.channels[t.fifo].check_no_unproven_free(t.var)
         tasks[t.var] = t
     elif e["start"]:
         _handle_start(sim, tasks, e["start"])
@@ -691,6 +770,18 @@ def _dispatch_event(sim, tasks, errors, e):
         _handle_wait(sim, tasks, e["wait"])
     else:
         _handle_free(sim, tasks, e["free"])
+
+
+def _check_core_end(sim, errors):
+    for c in sim.core_list:
+        if not c.at_header:
+            errors.append(f"end of sequence: {sim.stuck()}")
+            break
+        if c.batches != sim.n_batches:
+            errors.append(
+                f"{c.name}: took {c.batches} header tiles, the segment has "
+                f"{sim.n_batches}"
+            )
 
 
 def _check_end_state(sim, tasks, errors):
@@ -707,20 +798,18 @@ def _check_end_state(sim, tasks, errors):
             f"end of sequence with {len(unawaited)} unawaited tasks: "
             + ", ".join(unawaited[:4])
         )
+    unproven = [t.var for t in tasks.values() if t.freed and not t.proven]
+    if unproven:
+        errors.append(
+            "end of sequence with freed tasks never proven complete: "
+            + ", ".join(unproven[:4])
+        )
     unused = [t.var for t in tasks.values() if not t.started]
     if unused:
         errors.append(
             f"{len(unused)} tasks configured, never started: " + ", ".join(unused[:4])
         )
-    for c in sim.core_list:
-        if not c.at_header:
-            errors.append(f"end of sequence: {sim.stuck()}")
-            break
-        if c.batches != sim.n_batches:
-            errors.append(
-                f"{c.name}: took {c.batches} header tiles, the segment has "
-                f"{sim.n_batches}"
-            )
+    _check_core_end(sim, errors)
     full = [x.name for x in sim.splits + sim.joins if not x.empty()]
     full += [c.name for c in sim.core_list if c.a or c.b or c.c_n]
     if full:
@@ -737,20 +826,27 @@ def _safe_subpath(root, *parts):
     return target
 
 
-def check(prj, plan_obj, seg):
-    """Problems found in the compiled segment `seg` under `prj` (a design.prj)."""
-    _plan, npu_profiles = _backend()
-    prj_root = os.path.realpath(prj)
+def _read_sequence_body(prj_root):
     seq_path = _safe_subpath(prj_root, SEQ_MLIR)
     with open(seq_path) as f:
         text = f.read()
     if "aie.runtime_sequence" not in text:
-        return ["no runtime sequence"]
+        raise StreamError("no runtime sequence")
     body = re.sub(r" loc\([^)]*\)", "", text[text.index("aie.runtime_sequence") :])
     body = re.sub(r"//[^\n]*", "", body)
     if re.search(r"aiex\.npu\.rtp_write|aiex\.set_lock", body):
-        return ["legacy RTP stream (rtp_write/set_lock): not supported, rebuild it"]
+        raise StreamError(
+            "legacy RTP stream (rtp_write/set_lock): not supported, rebuild it"
+        )
+    return body
+
+
+def check(prj, plan_obj, seg):
+    """Problems found in the compiled segment `seg` under `prj` (a design.prj)."""
+    _plan, npu_profiles = _backend()
+    prj_root = os.path.realpath(prj)
     try:
+        body = _read_sequence_body(prj_root)
         aie_path = _safe_subpath(prj_root, AIE_MLIR)
         with open(aie_path) as f:
             topo = Topology(f.read())

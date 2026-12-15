@@ -765,10 +765,48 @@ class TestCheckStream(unittest.TestCase):
         errs = self._check(P, (0, 1), sb_unawaited.finish())
         self.assertTrue(any("before awaiting its token" in e for e in errs), errs)
 
-    def test_premature_dma_free_before_b_data_fails(self):
-        # A 6-strip A fill exceeds L3->L2 + L2->L1 FIFO depth (2 + 2 = 4 objects);
-        # freeing A before queueing B must fail even though later B would unblock it.
-        P = _make_plan([_spec("t", H=8, Cin=64, N=64)])
+    def test_reuse_after_dma_free_before_completion_proof_fails(self):
+        # Two-step layer (H=32, N=64 -> my_m_blks >= 2 per pair): even when
+        # step 1's A fill drains from shim to memtile (task.done is True) while
+        # awaiting step 0's C drain, freeing step 1's A task and reusing its
+        # channel before awaiting step 1's C drain must fail.
+        P = _make_plan([_spec("p", H=32, Cin=32, N=64)])
+        specs = [layer.spec for layer in P.layers]
+        _, hdr_offs = plan.pack_seg_headers(
+            specs, P.segments, P.m, k=32, n=32, n_cols=4,
+            base_w_elems=P.w_weights_elems,
+        )
+        sb = _SeqBuilder()
+        _emit_header(sb, hdr_offs, (0, 1), 0, 4)
+        c0 = _emit_layer_step(sb, specs[0], 0, 0)
+        # Emit step 1 and record one A task on A_L3L2_0.
+        sp = specs[0]
+        g, _ng, sched, _pp = plan.pair_schedule(sp, 64, 32, 4)
+        c1 = []
+        for col in range(4):
+            _gr, lc, rn_col, _ = sched[col]
+            c1.append(sb.cfg_start(f"C_L2L3_{col}", 2, 0, 8192, token=True))
+            off, sz, st = plan.b_walk_pass(sp, lc, g, rn_col, 0, 32, 32)
+            sb.cfg_start(f"B_L3L2_{col}", 1, off, math.prod(sz), sizes=sz, strides=st)
+        a1_0 = sb.cfg_start("A_L3L2_0", 0, 0, 4352)
+        sb.cfg_start("A_L3L2_1", 0, 0, 4352)
+        sb.cfg_start("A_L3L2_2", 0, 0, 4352)
+        sb.cfg_start("A_L3L2_3", 0, 0, 4352)
+        for tid in c0:
+            sb.await_task(tid)
+        # Step 1's A fill can already complete into memtile, yet step 1 is not
+        # awaited; free + reuse on A_L3L2_0 before awaiting c1 must be rejected.
+        sb.free_task(a1_0)
+        sb.cfg_start("A_L3L2_0", 0, 0, 4352)
+        for tid in c1:
+            sb.await_task(tid)
+        errs = self._check(P, (0, 1), sb.finish())
+        self.assertTrue(any("before completion is proven" in e for e in errs), errs)
+
+    def test_dma_free_then_proof_then_reuse_passes(self):
+        # Freeing non-token A/B tasks before awaiting C, awaiting C (which proves
+        # completion), and only then reusing A/B descriptors is valid.
+        P = _make_plan([_spec("p", H=32, Cin=32, N=64)])
         specs = [layer.spec for layer in P.layers]
         _, hdr_offs = plan.pack_seg_headers(
             specs, P.segments, P.m, k=32, n=32, n_cols=4,
@@ -778,24 +816,45 @@ class TestCheckStream(unittest.TestCase):
         _emit_header(sb, hdr_offs, (0, 1), 0, 4)
         sp = specs[0]
         g, _ng, sched, _pp = plan.pair_schedule(sp, 64, 32, 4)
-        c_tids = [
-            sb.cfg_start(f"C_L2L3_{col}", 2, 0, 8192, token=True)
-            for col in range(4)
-            if sched[col][3] and sched[col][2]
-        ]
-        a0 = sb.cfg_start("A_L3L2_0", 0, 0, 6 * 4352)
-        sb.cfg_start("A_L3L2_1", 0, 0, 6 * 4352)
-        sb.free_task(a0)
+        c0, a0, b0 = [], [], []
         for col in range(4):
-            _gr, lc, rn_col, my_mbs = sched[col]
-            if not my_mbs or rn_col == 0:
-                continue
+            _gr, lc, rn_col, _ = sched[col]
+            c0.append(sb.cfg_start(f"C_L2L3_{col}", 2, 0, 8192, token=True))
             off, sz, st = plan.b_walk_pass(sp, lc, g, rn_col, 0, 32, 32)
-            sb.cfg_start(f"B_L3L2_{col}", 1, off, math.prod(sz), sizes=sz, strides=st)
-        for tid in c_tids:
+            b0.append(
+                sb.cfg_start(
+                    f"B_L3L2_{col}", 1, off, math.prod(sz), sizes=sz, strides=st
+                )
+            )
+        for shim in range(4):
+            a0.append(sb.cfg_start(f"A_L3L2_{shim}", 0, 0, 4352))
+        for tid in a0 + b0:
+            sb.free_task(tid)
+        for tid in c0:
             sb.await_task(tid)
-        errs = self._check(P, (0, 1), sb.finish())
-        self.assertTrue(any("before it finishes" in e for e in errs), errs)
+        # Remaining steps reuse A_L3L2_* and B_L3L2_* after awaiting c0 proved step 0.
+        for step in (1, 2):
+            for tid in _emit_layer_step(sb, sp, step, 0):
+                sb.await_task(tid)
+        self.assertEqual(self._check(P, (0, 1), sb.finish()), [])
+
+    def test_sequence_read_error_reported_as_segment_problem(self):
+        work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+        seg0_prj = os.path.join(work, "seg0_1", "design.prj")
+        os.makedirs(os.path.join(seg0_prj, "input_with_addresses.mlir"))
+        self.assertTrue(check_stream.check(seg0_prj, None, (0, 1)))
+
+        P = _make_plan([_spec("p", H=8, Cin=32, N=64), _spec("p", H=8, Cin=32, N=64)],
+                       segments=[(0, 1), (1, 2)])
+        seg1_prj = os.path.join(work, "seg1_2", "design.prj")
+        os.makedirs(seg1_prj)
+        with open(os.path.join(seg1_prj, "aie.mlir"), "w") as f:
+            f.write(_aie_mlir())
+        with open(os.path.join(seg1_prj, "input_with_addresses.mlir"), "w") as f:
+            f.write(_emit_segment(P, (1, 2)))
+        with mock.patch.object(check_stream, "_load_plan", return_value=P):
+            self.assertEqual(check_stream.main(work, "model.onnx"), 1)
 
 
 if __name__ == "__main__":
