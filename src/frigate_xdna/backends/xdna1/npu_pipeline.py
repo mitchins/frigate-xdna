@@ -14,6 +14,7 @@ import time
 import numpy as np
 
 from . import hostpass, plan, plan_exec, plan_model, postproc
+from .device_check import DeviceRefused, open_device  # noqa: F401 - re-exported
 
 
 class NpuTimeout(RuntimeError):
@@ -39,6 +40,7 @@ class NpuPipeline:
         weights_u16,
         wait_timeout_ms=5000,
         dfl_head=None,
+        target=None,
     ):
         import pyxrt
 
@@ -57,7 +59,7 @@ class NpuPipeline:
             self._ensure_head_session()
         S = pyxrt.xclBOSyncDirection
         self.TO, self.FROM = S.XCL_BO_SYNC_BO_TO_DEVICE, S.XCL_BO_SYNC_BO_FROM_DEVICE
-        self.dev = pyxrt.device(0)
+        self.dev = open_device(pyxrt, target)
         xcl = pyxrt.xclbin(xclbin_path)
         self.dev.register_xclbin(xcl)
         ctx = pyxrt.hw_context(self.dev, xcl.get_uuid())
@@ -161,6 +163,7 @@ class NpuPipeline:
         stream_dir,
         wait_timeout_ms=5000,
         m=plan_model.DEFAULT_TILE_M,
+        target="npu",
     ):
         import onnx
         from onnx import utils
@@ -192,6 +195,7 @@ class NpuPipeline:
                 plan_model.weights_blob(P),
                 wait_timeout_ms,
                 dfl_head=dfl_head,
+                target=target,
             )
         finally:
             os.unlink(head_path)
@@ -228,6 +232,7 @@ class NpuPipeline:
                 weights,
                 wait_timeout_ms,
                 dfl_head=manifest.get("dfl_head"),
+                target=manifest.get("dev"),
             )
             return pipe, manifest
 

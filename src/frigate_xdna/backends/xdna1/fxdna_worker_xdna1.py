@@ -160,6 +160,9 @@ def _handle_load(sock, header, base, shm_mv, in_buf, state):
     except npu_pipeline.NpuTimeout as e:
         _send_error(sock, base, "STATUS", "DEVICE_FAULT", str(e))
         return 3, state, in_buf
+    except npu_pipeline.DeviceRefused as e:
+        _send_error(sock, base, "STATUS", "UNSUPPORTED_DEVICE", str(e))
+        return None, (None, state[1], state[2], state[3]), in_buf
     except Exception as e:  # noqa: BLE001 - reported structurally
         _send_error(sock, base, "STATUS", "INVALID_MODEL", f"{type(e).__name__}: {e}")
         return None, (None, state[1], state[2], state[3]), in_buf

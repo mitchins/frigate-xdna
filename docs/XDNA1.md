@@ -132,6 +132,19 @@ model:
 Frigate can also upload the model over ZMQ (the handshake), which prepares and loads it without
 `prepare`/`activate`.
 
+## XDNA2 (compile-only)
+
+The same open toolchain compiles the YOLOv9 models for XDNA2 (`npu2`, Strix class), with no
+vendor payload and no device: set `FXDNA_XDNA1_TARGET=npu2`. **The service does not run them
+yet.** With `npu2` selected, `prepare` works and activation is refused; no setting changes that.
+Known limits of the build: 4 of the 8 columns, the 4x8x4 matmul shape appears to use half of
+AIE2P's multiplier, and SiLU uses the native `tanh`, so ONNX Runtime accuracy checks must be
+repeated there. Artifacts are cached separately from XDNA1 ones.
+
+Before it loads an artifact, the worker checks that XRT lists exactly one device and that its
+PCI id matches the target recorded in the artifact. Otherwise it refuses
+(`UNSUPPORTED_DEVICE`) without registering the design on the NPU.
+
 ## Behaviour to know
 
 - **Idle wake-up:** the NPU autosuspends after about 5 s idle; the first request after that
@@ -163,6 +176,7 @@ worker is soak-tested and changing it needs renewed binary review). The XDNA1 si
 |---|---|---|
 | `FXDNA_BACKEND` | vendor | `xdna1` selects this backend (the image sets it; typos are refused) |
 | `FXDNA_XDNA1_PYTHON` | running interpreter | interpreter with mlir-aie, llvm-aie, onnx (compile only) |
+| `FXDNA_XDNA1_TARGET` | from the PCI id | build target, `npu` or `npu2`; only `npu` (XDNA1) can run. Unset, it is `npu` on XDNA1 or with no NPU visible; on an XDNA2 host the service refuses (`NOT_READY`) until `npu2` is set to compile |
 | `FXDNA_XDNA1_JOBS` | 4 | parallel instruction-stream builds |
 | `FXDNA_XDNA1_LIBS`, `FXDNA_XDNA1_XRT_ROOT` | `/usr/lib/x86_64-linux-gnu`, `/usr` | XRT locations for the worker |
 

@@ -123,6 +123,24 @@ class TestWorkerFaultClassification(unittest.TestCase):
 @unittest.skipIf(
     w.npu_pipeline is None, f"worker runtime unavailable: {w._IMPORT_ERROR}"
 )
+@unittest.skipIf(
+    w.npu_pipeline is None, f"worker runtime unavailable: {w._IMPORT_ERROR}"
+)
+class TestRefusedDevice(unittest.TestCase):
+    def test_a_refused_device_is_not_reported_as_a_bad_model_or_a_fault(self):
+        sent = []
+        refused = w.npu_pipeline.DeviceRefused("NPU is 1022:17f0")
+        with mock.patch.object(w.npu_pipeline.NpuPipeline, "from_artifact",
+                               side_effect=refused), \
+                mock.patch.object(w, "send", lambda _s, h, p=b"": sent.append(h)):
+            rc, state, _ = w._handle_load(
+                None, {"artifact_path": "/x", "class_count": 18}, {}, None,
+                bytearray(), (None, 0, (), 0))
+        self.assertIsNone(rc)
+        self.assertIsNone(state[0])
+        self.assertEqual(sent[0]["error_code"], "UNSUPPORTED_DEVICE")
+
+
 class TestFailedRunIsNotRestarted(unittest.TestCase):
     def test_a_failed_run_is_a_device_fault_for_every_segment(self):
         bad, other = mock.Mock(), mock.Mock()

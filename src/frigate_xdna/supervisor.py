@@ -6,6 +6,7 @@ FlexML imports here or anywhere in the manager process (Task 02 acceptance).
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import time
@@ -329,6 +330,9 @@ class Supervisor:
         the ref's current bytes: compiling newer bytes under an old
         key would corrupt the content-addressed cache.
         """
+        if self.xdna1 is not None and kw.get("compile_key"):
+            self._check_compile_key(kw["compile_key"],
+                                    kw.get("source_sha256") or "")
         job = self.backend.make_compile_job(self, **kw)
         if job is not None:
             return job
@@ -355,6 +359,22 @@ class Supervisor:
             "job_uuid")}
         params.update(self.fake_compile)
         return FakeCompileJob(**params)
+
+    def _check_compile_key(self, compile_key: str, source_sha256: str) -> None:
+        """A resumed job keeps its old key. Refuse it when the current target or
+        toolchain would key the same source differently."""
+        with open(self._compile_source_path(source_sha256), "rb") as f:
+            model, _ = _inspect.load_graph_bytes(f.read())
+        ident = self._identity()
+        current = _compile_key(
+            source_sha256, ident["payload"], ident["recipe_id"],
+            ident["recipe_cfg"], ident["target"], ident["compat"],
+            {"shape": _inspect.inspect_model(model)["input_shape"],
+             "dtype": "float32"})
+        if current != compile_key:
+            raise FxdnaError(NOT_READY, "NOT_PREPARED",
+                             "compiler target or version changed since this "
+                             "job started; prepare the model again")
 
     # -- lifecycle ---------------------------------------------------
     def start_admin(self):
@@ -770,6 +790,7 @@ class Supervisor:
         manifest = self._artifact_manifest(compile_key)
         return manifest is not None and \
             manifest.get("backend") == self.compiler_backend_id and \
+            self._target_ok(manifest.get("target_profile")) and \
             self._compat_ok(manifest)
 
     def _check_compat(self, compile_key: str) -> None:
@@ -794,8 +815,21 @@ class Supervisor:
         code that serves it: one built for another layout must not load."""
         if self.compiler_backend_id != _xdna1.BACKEND_ID:
             return True
-        compat = _xdna1.ARTIFACT_COMPAT_ID
+        compat = _xdna1.TARGETS[self.xdna1.target][1]
         return manifest is not None and manifest.get("artifact_compat") == compat
+
+    def _check_runtime(self) -> None:
+        """Some targets can be compiled for but not run (see RUNTIME_TARGETS)."""
+        if self.xdna1 is None or self.xdna1.target in _xdna1.RUNTIME_TARGETS:
+            return
+        raise FxdnaError(DEVICE_UNAVAILABLE, "ACTIVATION_UNAVAILABLE",
+                         f"models for {self.xdna1.target} can be compiled but not"
+                         " run yet; only XDNA1 runs")
+
+    def _target_ok(self, target_profile) -> bool:
+        """XDNA1-backend artifacts are built for one NPU generation; a data
+        directory moved to the other must not load them."""
+        return self.xdna1 is None or target_profile == self.xdna1.target_profile
 
     def _invalidate_artifact(self, compile_key: str) -> None:
         """Move a stale artifact aside and drop its row (never in place)."""
@@ -1238,7 +1272,8 @@ class Supervisor:
             raise FxdnaError(NOT_READY, "NOT_PREPARED",
                              f"no prepared artifact for {parsed['ref']}")
         compile_key = row[0][0]
-        # activate_worker only answers yes or no: say why a stale one is refused
+        # activate_worker only answers yes or no: say why it would refuse
+        self._check_runtime()
         self._check_compat(compile_key)
         if not self.activate_worker(compile_key):
             raise FxdnaError(DEVICE_UNAVAILABLE, "ACTIVATION_FAILED",
@@ -1255,10 +1290,15 @@ class Supervisor:
         from metadata alone): contract profile, class count, serving
         digest and artifact path. Raises FxdnaError on any mismatch.
         """
+        self._check_runtime()
         art = self.registry.get_artifact(compile_key)
         if art is None:
             raise FxdnaError(NOT_READY, "NOT_PREPARED",
                              f"unknown artifact {compile_key[:12]}…")
+        if not self._target_ok(art["target_profile"]):
+            raise FxdnaError(NOT_READY, "NOT_PREPARED",
+                             f"artifact {compile_key[:12]}… was built for "
+                             f"{art['target_profile']}; prepare the model again")
         self._check_compat(compile_key)
         source_sha = art["source_sha256"] or ""
         src_path = os.path.join(self.data_dir, "sources", source_sha,
@@ -1362,8 +1402,11 @@ class Supervisor:
             except FxdnaError as e:
                 # Inspection failures inhibit (corrupt source, contract
                 # conflict) — except a plain unknown artifact, which is
-                # operator error with no safety implication.
-                if e.error_code != "NOT_PREPARED":
+                # operator error with no safety implication, and a target that
+                # is not run at all (nothing touched the device).
+                if e.error_code == "ACTIVATION_UNAVAILABLE":
+                    logging.getLogger(__name__).warning("%s", e.message)
+                elif e.error_code != "NOT_PREPARED":
                     self._inhibit_quiet(
                              f"ACTIVATION_INSPECT:{e.error_code}",
                              self._ref_for_artifact(compile_key))
