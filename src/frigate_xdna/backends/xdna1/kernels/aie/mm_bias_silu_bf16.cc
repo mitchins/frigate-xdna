@@ -142,7 +142,7 @@ void mm_bias_silu_bf16(const float *__restrict acc,
       for (int k = 0; k < g_cnt; k++) {
         const unsigned m16 = masks[k];
         bfloat16 *__restrict dst = out_blk + k * 128;
-        if (m16 == 0) {
+        if (m16 == 0) { // NOSONAR: hot loop, kept inline
           for (int nb = 0; nb < 8; nb++)
             aie::store_v(dst + nb * 16, zero_bf16);
         } else {
@@ -150,7 +150,7 @@ void mm_bias_silu_bf16(const float *__restrict acc,
           const bfloat16 *__restrict xb_g = xb_buf + k * 128;
           const bfloat16 *__restrict t_g = t_buf + k * 128;
           AIE_PREPARE_FOR_PIPELINING
-          AIE_LOOP_MIN_ITERATION_COUNT(8)
+          AIE_LOOP_MIN_ITERATION_COUNT(8) // NOSONAR: the macro declares its own local
           for (int nb = 0; nb < 8; nb++) {
             aie::vector<bfloat16, 16> t = aie::load_v<16>(t_g + nb * 16);
             aie::vector<bfloat16, 16> xb = aie::load_v<16>(xb_g + nb * 16);

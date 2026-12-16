@@ -686,7 +686,8 @@ static void maxpool_generic(
 }
 
 /* generalized separable max-pool (5x5 s1 p2 or 3x3 s2 p1; -inf outside). */
-int hp_maxpool(u16 *a, Map s, Map d, const int *cmap, float *tmp, int k, int stride, int pad) {
+/* flat arguments: this is the ctypes ABI */
+int hp_maxpool(u16 *a, Map s, Map d, const int *cmap, float *tmp, int k, int stride, int pad) { // NOSONAR
     PoolSpec ps = {k, stride, pad};
     if (copy_fast(s, d, cmap)) {
         int nc = d.w / 32; /* the width copy_fast checked */
@@ -1074,7 +1075,10 @@ static int nms_and_write(
         return -2;
     }
     int kept = 0;
-    for (size_t i = 0; i < n_cand && kept < max_det; i++) {
+    for (size_t i = 0; i < n_cand; i++) {
+        if (kept >= max_det) {
+            break;
+        }
         if (sup[i]) {
             continue;
         }
