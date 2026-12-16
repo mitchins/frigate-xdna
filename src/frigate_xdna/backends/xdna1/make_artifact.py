@@ -1,6 +1,6 @@
 """Pack a compiled XDNA1 model into a model.rai artifact (see plan_io).
 
-usage: make_artifact.py MODEL.onnx XCLBIN STREAM_DIR OUT.rai
+usage: make_artifact.py MODEL.onnx XCLBIN STREAM_DIR OUT.rai DEVICE
 The instruction streams and the xclbin come from unified_gen.py; this step is pure
 packing and runs without the AIE toolchain.
 """
@@ -179,7 +179,10 @@ def detect_dfl_head(model, P, heads):
         return None
 
 
-def build_artifact(model_path, xclbin, stream_dir, out, m=plan_model.DEFAULT_TILE_M):
+def build_artifact(
+    model_path, xclbin, stream_dir, out, dev, m=plan_model.DEFAULT_TILE_M
+):
+    """`dev` is the mlir-aie device the xclbin and streams were built for."""
     with open(model_path, "rb") as f:
         model_bytes = f.read()
     model = plan_model.normalize(onnx.load_from_string(model_bytes))
@@ -199,6 +202,7 @@ def build_artifact(model_path, xclbin, stream_dir, out, m=plan_model.DEFAULT_TIL
             streams[(a, b)] = f.read()
     dfl_head = detect_dfl_head(model, P, heads)
     manifest = {
+        "dev": dev,
         "source_sha256": hashlib.sha256(model_bytes).hexdigest(),
         "plan": plan_io.runtime_plan(P, heads),
         "layers": len(P.layers),
@@ -213,7 +217,7 @@ def build_artifact(model_path, xclbin, stream_dir, out, m=plan_model.DEFAULT_TIL
 
 
 if __name__ == "__main__":
-    mf = build_artifact(*sys.argv[1:5])
+    mf = build_artifact(*sys.argv[1:6])
     sz_mb = os.path.getsize(sys.argv[4]) / 1e6
     n_seg = len(mf["plan"]["segments"])
     print(

@@ -34,7 +34,7 @@ but nothing is published.
   Do **not** install AMD's `xrt_plugin*-amdxdna.deb`: it builds a DKMS module and installs
   firmware on the host.
 - Models are compiled by this repository's planner and kernels
-  (`src/frigate_xdna/backends/xdna1`), bf16 with fp32 accumulation. A compile takes 10-80 s,
+  (`src/frigate_xdna/backends/xdna1`), bf16 with fp32 accumulation. A compile takes 8-40 s,
   CPU only, and never opens the NPU.
 - Work that stays on the CPU by design: image-to-plane split (with NaN/Inf check), max-pool
   and resize (`hostpass.c`), and the DFL detect head with NMS.
@@ -132,10 +132,23 @@ model:
 Frigate can also upload the model over ZMQ (the handshake), which prepares and loads it without
 `prepare`/`activate`.
 
+## XDNA2 (compile-only)
+
+The same open toolchain compiles the YOLOv9 models for XDNA2 (`npu2`, Strix class), with no
+vendor payload and no device: set `FXDNA_XDNA1_TARGET=npu2`. **The service does not run them
+yet.** With `npu2` selected, `prepare` works and activation is refused; no setting changes that.
+Known limits of the build: 4 of the 8 columns, the 4x8x4 matmul shape appears to use half of
+AIE2P's multiplier, and SiLU uses the native `tanh`, so ONNX Runtime accuracy checks must be
+repeated there. Artifacts are cached separately from XDNA1 ones.
+
+Before it loads an artifact, the worker checks that XRT lists exactly one device and that its
+PCI id matches the target recorded in the artifact. Otherwise it refuses
+(`UNSUPPORTED_DEVICE`) without registering the design on the NPU.
+
 ## Behaviour to know
 
 - **Idle wake-up:** the NPU autosuspends after about 5 s idle; the first request after that
-  takes 175-830 ms depending on the model, against Frigate's 200 ms default timeout. Keeping
+  takes 128-441 ms depending on the model, against Frigate's 200 ms default timeout. Keeping
   it awake (`echo on` into the NPU's `power/control`, as root) trades idle power for latency.
 - **One NPU context at a time:** switching models retires the worker first; no hot swap.
 - **A hung NPU is a fault, not a retry:** every dispatch waits at most 5 s; on expiry the
@@ -163,6 +176,7 @@ worker is soak-tested and changing it needs renewed binary review). The XDNA1 si
 |---|---|---|
 | `FXDNA_BACKEND` | vendor | `xdna1` selects this backend (the image sets it; typos are refused) |
 | `FXDNA_XDNA1_PYTHON` | running interpreter | interpreter with mlir-aie, llvm-aie, onnx (compile only) |
+| `FXDNA_XDNA1_TARGET` | from the PCI id | build target, `npu` or `npu2`; only `npu` (XDNA1) can run. Unset, it is `npu` on XDNA1 or with no NPU visible; on an XDNA2 host the service refuses (`NOT_READY`) until `npu2` is set to compile |
 | `FXDNA_XDNA1_JOBS` | 4 | parallel instruction-stream builds |
 | `FXDNA_XDNA1_LIBS`, `FXDNA_XDNA1_XRT_ROOT` | `/usr/lib/x86_64-linux-gnu`, `/usr` | XRT locations for the worker |
 

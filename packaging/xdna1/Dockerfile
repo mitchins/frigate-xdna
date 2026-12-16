@@ -31,8 +31,10 @@ names = z.namelist()
 P = "frigate_xdna/backends/xdna1/"
 assert not [n for n in names if n.endswith(".so")], \
     "wheel is py3-none-any: the x86-64-v3 libhostpass.so must not be in it"
+assert "frigate_xdna/npu_profiles.py" in names
 for want in ("hostpass.c", "silu_sigtable.npy",
              "silu_sigtable_have.npy", "kernels/aie/mm_bias_silu_bf16.cc",
+             "kernels/aie/mm_dx_bf16.cc", "kernels/aie/copy_hdr_i32.cc",
              "fxdna-worker-xdna1", "fxdna_worker_xdna1.py"):
     assert P + want in names, f"wheel is missing {want}"
 mode = (z.getinfo(P + "fxdna-worker-xdna1").external_attr >> 16) & 0o777
