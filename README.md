@@ -197,11 +197,13 @@ tensor). Frigate's default zmq timeout is 200 ms.
 
 | YOLOv9 | XDNA2 320 | XDNA2 640 | XDNA1 320 | XDNA1 640 | |
 |---|---:|---:|---:|---:|---|
-| T | 7.4 ms / 134 | fails validation | 19.2 ms / 51 | 51.7 ms / 19 | smallest |
-| S | 9.0 ms / 110 | 20.0 ms / 50 | 23.6 ms / 42 | 66.7 ms / 15 | fast; **XDNA1 pick** |
-| M | 13.1 ms / 75 | 34.4 ms / 29 | 41.1 ms / 24 | 123.8 ms / 8.0 | |
-| **C** | **14.1 ms / 71** | **35.2 ms / 28** | 44.9 ms / 22 | 135.0 ms / 7.4 | **XDNA2 pick** |
-| E | 69.4 ms / 14 | 224.8 ms / 4.4 | 94.3 ms / 11 | 292.9 ms / 3.4 | specialist use |
+| T | 7.4 ms / 134 | fails validation | 18.9 ms / 50 | 51.3 ms / 19 | smallest |
+| S | 9.0 ms / 110 | 20.0 ms / 50 | 23.7 ms / 40 | 64.6 ms / 15 | fast; **XDNA1 pick** |
+| M | 13.1 ms / 75 | 34.4 ms / 29 | 37.7 ms / 26 | 111.3 ms / 8.8 | |
+| **C** | **14.1 ms / 71** | **35.2 ms / 28** | 41.5 ms / 23 | 126.7 ms / 7.8 | **XDNA2 pick** |
+| E | 69.4 ms / 14 | 224.8 ms / 4.4 | 89.0 ms / 11 | 270.9 ms / 3.7 | specialist use |
+
+XDNA1 figures from 2026-12-16.
 
 - **XDNA2:** YOLOv9-C at 320 gives the best balance of quality and speed. C at 640 sustains
   ~28 detector requests/s, so use it when your aggregate detection demand fits that budget.
