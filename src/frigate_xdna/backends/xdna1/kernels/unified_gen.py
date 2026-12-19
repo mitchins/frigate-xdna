@@ -490,29 +490,44 @@ def _pair_a_walks(sp, m, n_groups, p_gr, p_mbs, use_batch, step0, cur_bs):
     )
 
 
-def _unit_a_fills(
-    sp, m, n_aie_cols, n_groups, sched, pair_passes, use_batch, step0, cur_bs, a_pass
+def _pair_a_fills(
+    sp, m, n_groups, sched, pair_passes, use_batch, step0, cur_bs, a_pass
 ):
     a_fills = []
-    if n_aie_cols == 4:
-        for p in range(2):
-            if a_pass >= pair_passes[p]:
-                continue
-            p_gr, _, _, p_mbs = sched[2 * p]
-            pair_w = _pair_a_walks(
-                sp, m, n_groups, p_gr, p_mbs, use_batch, step0, cur_bs
-            )
-            if pair_w is not None:
-                if pair_w[0]:
-                    a_fills.append((2 * p, pair_w[0]))
-                if pair_w[1]:
-                    a_fills.append((2 * p + 1, pair_w[1]))
-        return a_fills
+    for p in range(2):
+        if a_pass >= pair_passes[p]:
+            continue
+        p_gr, _, _, p_mbs = sched[2 * p]
+        pair_w = _pair_a_walks(
+            sp, m, n_groups, p_gr, p_mbs, use_batch, step0, cur_bs
+        )
+        if pair_w is not None:
+            if pair_w[0]:
+                a_fills.append((2 * p, pair_w[0]))
+            if pair_w[1]:
+                a_fills.append((2 * p + 1, pair_w[1]))
+    return a_fills
+
+
+def _col_a_fills(
+    sp, m, n_aie_cols, n_groups, sched, pair_passes, step0, a_pass
+):
+    a_fills = []
     for col in range(n_aie_cols):
         gr, _, _rn_col, my_m_blks = sched[col]
         if step0 < my_m_blks and a_pass < pair_passes[col]:
             a_fills.append((col, plan_mod.a_walks(sp, m, gr + step0 * n_groups)))
     return a_fills
+
+
+def _unit_a_fills(
+    sp, m, n_aie_cols, n_groups, sched, pair_passes, use_batch, step0, cur_bs, a_pass
+):
+    if n_aie_cols == 4:
+        return _pair_a_fills(
+            sp, m, n_groups, sched, pair_passes, use_batch, step0, cur_bs, a_pass
+        )
+    return _col_a_fills(sp, m, n_aie_cols, n_groups, sched, pair_passes, step0, a_pass)
 
 
 def _last_hazard_idx(open_groups, layer_idx, ranges, check_in):

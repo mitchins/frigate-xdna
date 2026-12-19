@@ -107,6 +107,7 @@ def _load(so):
     lib.hp_maxpool.restype = ctypes.c_int
     lib.hp_avgpool.restype = ctypes.c_int
     lib.hp_planes.restype = None
+    lib.hp_unpack.restype = None
     return lib
 
 
@@ -313,7 +314,14 @@ def _pix_sz(lvl, wp, o):
 class TestHostPassFastPath(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.lib = _build()
+        # The coverage pass uses one instrumented build of the checked-in source.
+        # The ordinary suite and the mutation tests still build their own copies.
+        if os.environ.get("FXDNA_TEST_GCOV") == "1":
+            from frigate_xdna.backends.xdna1 import hostpass
+
+            cls.lib = _load(hostpass._trusted(os.environ["HOSTPASS_LIB"]))
+        else:
+            cls.lib = _build()
 
     def test_resize_identity_disjoint_sweep(self):
         for scale in (1, 2, 3, 4):
@@ -526,7 +534,13 @@ class TestHostPassFastPath(unittest.TestCase):
                 dpix = _pix_sz(dlvl, dlvl + 2, 7)
                 s = _mk(1000, spix, 0, 5, slvl, slvl + 2, 96)
                 d = _mk(200000, dpix, 32, 7, dlvl, dlvl + 2, 64)
-                cases = ((0, 48), (0, 30), (16, 48), (24, 40), (31, 64), (32, 32))
+                cases = (
+                    (0, 48), (0, 30), (16, 48), (24, 40), (31, 64), (32, 32),
+                    # Just below, at and above the first source chunk boundary.
+                    (16, 15), (16, 16), (16, 17),
+                    # Ends exactly at the last channel of the last source chunk.
+                    (65, 31),
+                )
                 for shift, valid in cases:
                     cmap = np.full(64, -1, dtype=np.int32)
                     cmap[:valid] = np.arange(shift, shift + valid, dtype=np.int32)
@@ -545,13 +559,30 @@ class TestHostPassFastPath(unittest.TestCase):
         ok, why = _check(self.lib, "resize", s, d, cmap, {"scale": 2}, seed=303)
         self.assertTrue(ok, why)
 
+    def test_unpack_strided_head_across_chunks_with_padding(self):
+        s = _mk(64, _pix_sz(3, 5, 4), 32, 4, 3, 5, 64)
+        a = _f2bf_arr(np.arange(_hi(s), dtype=np.float32) % 251 - 125)
+        channels = np.array([32, 31, -1, 63, 0], np.int32)
+        got = np.full((len(channels), s.lvl, s.lvl), np.nan, np.float32)
+        self.lib.hp_unpack(
+            a.ctypes.data_as(ctypes.c_void_p), s,
+            channels.ctypes.data_as(ctypes.c_void_p), len(channels),
+            got.ctypes.data_as(ctypes.c_void_p),
+        )
+        want = np.zeros_like(got)
+        for i, y, x in np.ndindex(want.shape):
+            ch = int(channels[i])
+            if ch >= 0:
+                want[i, y, x] = _f32(a[_pix_ch(s, ch, y, x)])
+        np.testing.assert_array_equal(got, want)
+
     def test_planes_avg_bit_exact_sweep(self):
         for slvl in (4, 5, 8):
             h_even = slvl + 1 if slvl % 2 else slvl
             wpin = h_even + 2
             spix = _pix_sz(slvl, slvl + 1, 5)
             plane_pix = (h_even // 2 + 2) * wpin + 8
-            for w in (32, 64):
+            for w in (31, 32, 33, 64):
                 nc = (w + 31) // 32
                 s = _mk(1000, spix, 0, 5, slvl, slvl + 1, w)
                 e_off = _hi(s) + 64

@@ -201,7 +201,7 @@ class TestColumnSchedules(unittest.TestCase):
         sp10 = _spec(h=10, n=64, cin=32, in_P=32)  # hwp = 110 <= 128
         self.assertFalse(plan.half_is_spill(sp10, 64, 0, 0))
         self.assertTrue(plan.half_is_spill(sp10, 64, 0, 1))
-        self.assertTrue(len(plan.a_walks_half(sp10, 64, 0, 0)) > 0)
+        self.assertGreater(len(plan.a_walks_half(sp10, 64, 0, 0)), 0)
         self.assertEqual(plan.a_walks_half(sp10, 64, 0, 1), [])
         self.assertEqual(plan.a_walks_half_batch(sp10, 64, 0, 2, 1, 1), [])
 

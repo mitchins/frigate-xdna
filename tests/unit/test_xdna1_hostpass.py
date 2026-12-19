@@ -450,8 +450,10 @@ class TestHostpassLibraryResolution(unittest.TestCase):
                 self.hp._resolve_so()
 
     def test_world_writable_tmp_is_refused_as_a_build_dir(self):
-        with self._env(HOSTPASS_BUILD="/tmp"):
+        # /tmp can be a private directory in a container. Set up the mode we test.
+        with tempfile.TemporaryDirectory() as d, self._env(HOSTPASS_BUILD=d):
             if os.path.exists(os.path.join(self.hp._here, "libhostpass.so")):
                 self.skipTest("prebuilt library present; no fallback build")
-            with self.assertRaises(RuntimeError):
+            os.chmod(d, 0o1777)
+            with self.assertRaisesRegex(RuntimeError, "group/world-writable"):
                 self.hp._resolve_so()
