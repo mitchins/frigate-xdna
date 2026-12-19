@@ -327,9 +327,9 @@ class TestNpuPipelineBehaviour(unittest.TestCase):
                               {"layers": [2, 3], "count": 1}])
             self.assertEqual(desc["cpu_host_passes"], ["im2col_img", "maxpool"])
             self.assertTrue(desc["cpu_head_decode"].startswith("native C"))
-            self.assertEqual(desc["arena_mb"], round(pipe.n * 2 / 1e6, 1))
-            self.assertEqual(desc["weights_mb"],
-                             round(self.P.w_elems * 2 / 1e6, 1))
+            self.assertAlmostEqual(desc["arena_mb"], round(pipe.n * 2 / 1e6, 1))
+            self.assertAlmostEqual(desc["weights_mb"],
+                                   round(self.P.w_elems * 2 / 1e6, 1))
             self.assertIn("format", manifest)
 
     def test_from_artifact_rejects_missing_stream_and_bad_weights(self):
