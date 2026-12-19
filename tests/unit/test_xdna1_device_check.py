@@ -30,8 +30,9 @@ def _xrt(count=1, bdf=BDF):
 class TestOpenDevice(unittest.TestCase):
     def _refused(self, said, xrt=None, target="npu", root=None):
         xrt = xrt or _xrt()
+        root = root or _sysfs()
         with self.assertRaisesRegex(device_check.DeviceRefused, said):
-            device_check.open_device(xrt, target, root or _sysfs())
+            device_check.open_device(xrt, target, root)
         xrt.device.return_value.register_xclbin.assert_not_called()
         return xrt
 

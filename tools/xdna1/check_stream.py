@@ -903,6 +903,15 @@ def _load_plan(model_path):
     )
 
 
+def _has_stream(work_root, name):
+    """Whether `name` holds a sequence file. A path that escapes `work_root` counts, so
+    that it is reported as a problem and does not end the scan."""
+    try:
+        return os.path.exists(_safe_subpath(work_root, name, DESIGN_PRJ, SEQ_MLIR))
+    except StreamError:
+        return True
+
+
 def main(work, model_path):
     work_root = os.path.realpath(work)
     model_real = os.path.realpath(model_path)
@@ -911,16 +920,18 @@ def main(work, model_path):
     if not names:
         raise SystemExit("plan has no segments")
     missing = [
-        seg
-        for name, seg in names.items()
-        if not os.path.exists(_safe_subpath(work_root, name, DESIGN_PRJ, SEQ_MLIR))
+        seg for name, seg in names.items() if not _has_stream(work_root, name)
     ]
     if missing:
         raise SystemExit(f"no compiled stream for segments {missing} under {work_root}")
     bad = 0
     for name, seg in names.items():
-        prj = _safe_subpath(work_root, name, DESIGN_PRJ)
-        errors = check(prj, plan_obj, seg)
+        try:
+            errors = check(
+                _safe_subpath(work_root, name, DESIGN_PRJ), plan_obj, seg
+            )
+        except StreamError as exc:
+            errors = [str(exc)]
         bad += len(errors)
         print(f"{name:12s} {seg[1] - seg[0]:3d} layers, {len(errors)} problems")
         for line in errors[:3]:
@@ -929,11 +940,7 @@ def main(work, model_path):
     extra = [
         d
         for d in entries
-        if d not in names
-        and (
-            SEG_DIR.match(d)
-            or os.path.exists(_safe_subpath(work_root, d, DESIGN_PRJ, SEQ_MLIR))
-        )
+        if d not in names and (SEG_DIR.match(d) or _has_stream(work_root, d))
     ]
     if extra:
         bad += len(extra)

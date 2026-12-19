@@ -1,5 +1,7 @@
 """Tests for the static XDNA1 stream simulator (tools/xdna1/check_stream.py)."""
 
+import contextlib
+import io
 import math
 import os
 import shutil
@@ -690,6 +692,28 @@ class TestCheckStream(unittest.TestCase):
             mock.patch.object(check_stream, "check", return_value=[]),
         ):
             self.assertEqual(check_stream.main(clean, "model.onnx"), 0)
+
+    def test_escaping_sequence_link_does_not_end_the_scan(self):
+        work, outside = tempfile.mkdtemp(), tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
+        seq = os.path.join("design.prj", "input_with_addresses.mlir")
+        for name in ("seg0_1", "seg1_2"):
+            os.makedirs(os.path.join(work, name, "design.prj"))
+        target = os.path.join(outside, "seq.mlir")
+        open(target, "w").close()
+        os.symlink(target, os.path.join(work, "seg0_1", seq))
+        open(os.path.join(work, "seg1_2", seq), "w").close()
+        fake_plan = SimpleNamespace(segments=[(0, 1), (1, 2)], layers=[])
+        out = io.StringIO()
+        with (
+            mock.patch.object(check_stream, "_load_plan", return_value=fake_plan),
+            contextlib.redirect_stdout(out),
+        ):
+            self.assertEqual(check_stream.main(work, "model.onnx"), 1)
+        self.assertIn("path escapes", out.getvalue())
+        # the later segment was checked itself: its empty file has its own problem
+        self.assertRegex(out.getvalue(), r"seg1_2 .*\n\s+no runtime sequence")
 
     def test_empty_workdir_and_cli_require_model(self):
         work = tempfile.mkdtemp()
