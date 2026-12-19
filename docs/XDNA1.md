@@ -148,7 +148,7 @@ PCI id matches the target recorded in the artifact. Otherwise it refuses
 ## Behaviour to know
 
 - **Idle wake-up:** the NPU autosuspends after about 5 s idle; the first request after that
-  takes 128-441 ms depending on the model, against Frigate's 200 ms default timeout. Keeping
+  takes 135-409 ms depending on the model, against Frigate's 200 ms default timeout. Keeping
   it awake (`echo on` into the NPU's `power/control`, as root) trades idle power for latency.
 - **One NPU context at a time:** switching models retires the worker first; no hot swap.
 - **A hung NPU is a fault, not a retry:** every dispatch waits at most 5 s; on expiry the
