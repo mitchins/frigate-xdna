@@ -240,19 +240,19 @@ def main(argv):
         if "--fd" in argv
         else int(os.environ.get("FXDNA_NATIVE_FD", "3"))
     )
-    sock = socket.socket(fileno=fd)
-    shm_mm, shm_mv = _open_shm()
-    hdr_buf = bytearray(MAX_HEADER)
-    len_buf = bytearray(4)
-    in_buf = bytearray(3 * 320 * 320 * 4)
-    state = (None, 0, (1, 3, 320, 320), 3 * 320 * 320 * 4)
-    try:
-        return _serve_loop(sock, shm_mv, hdr_buf, len_buf, in_buf, state)
-    finally:
-        if shm_mv is not None:
-            shm_mv.release()
-        if shm_mm is not None:
-            shm_mm.close()
+    with socket.socket(fileno=fd) as sock:
+        shm_mm, shm_mv = _open_shm()
+        try:
+            hdr_buf = bytearray(MAX_HEADER)
+            len_buf = bytearray(4)
+            in_buf = bytearray(3 * 320 * 320 * 4)
+            state = (None, 0, (1, 3, 320, 320), 3 * 320 * 320 * 4)
+            return _serve_loop(sock, shm_mv, hdr_buf, len_buf, in_buf, state)
+        finally:
+            if shm_mv is not None:
+                shm_mv.release()
+            if shm_mm is not None:
+                shm_mm.close()
 
 
 def _dispatch_msg(sock, header, plen, payload_mv, base, shm_mv, in_buf, state):

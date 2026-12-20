@@ -99,13 +99,15 @@ class TestWorkerFramingAndShm(unittest.TestCase):
             mv.release()
             mm.close()
 
-    def test_read_frame_rejects_malformed_and_closed_streams(self):
-        def pair():
-            a, b = socket.socketpair()
-            self.addCleanup(a.close)
-            self.addCleanup(b.close)
-            return a, b
+    def _pair(self):
+        reader, writer = socket.socketpair()
+        self.addCleanup(reader.close)
+        self.addCleanup(writer.close)
+        # A short frame must fail the test even if the peer stays open.
+        reader.settimeout(5)
+        return reader, writer
 
+    def test_read_frame_rejects_malformed_and_closed_streams(self):
         def bufs():
             return (bytearray(4), bytearray(64), bytearray(0))
 
@@ -113,13 +115,13 @@ class TestWorkerFramingAndShm(unittest.TestCase):
             struct.pack("!I", 0),
             struct.pack("!I", w.MAX_HEADER + 1),
         ):
-            a, b = pair()
+            a, b = self._pair()
             b.sendall(prefix)
             rb = bufs()
             with self.assertRaises(w._FrameError):
                 w._read_frame(a, *rb)
         for plen in (-1, 17 * 1024 * 1024):
-            a, b = pair()
+            a, b = self._pair()
             js = json.dumps({"payload_length": plen}).encode()
             b.sendall(struct.pack("!I", len(js)) + js)
             rb = bufs()
@@ -127,7 +129,7 @@ class TestWorkerFramingAndShm(unittest.TestCase):
                 w._read_frame(a, *rb)
 
         # Payload larger than the reusable input buffer reallocates it.
-        a, b = pair()
+        a, b = self._pair()
         _raw_send(b, {"message_type": "X"}, b"12345678")
         header, plen, payload, in_buf = w._read_frame(
             a, bytearray(4), bytearray(512), bytearray(2))
@@ -136,13 +138,13 @@ class TestWorkerFramingAndShm(unittest.TestCase):
         self.assertEqual(len(in_buf), 8)
 
         # Truncated payload (peer closes mid-frame) and clean EOF return None.
-        a, b = pair()
+        a, b = self._pair()
         js = json.dumps({"payload_length": 8}).encode()
         b.sendall(struct.pack("!I", len(js)) + js + b"123")
         b.close()
         self.assertIsNone(w._read_frame(
             a, bytearray(4), bytearray(64), bytearray(16)))
-        a, b = pair()
+        a, b = self._pair()
         b.close()
         self.assertIsNone(w._read_frame(
             a, bytearray(4), bytearray(64), bytearray(16)))
@@ -151,16 +153,12 @@ class TestWorkerFramingAndShm(unittest.TestCase):
             w.recv_into_buf(a, small, 4)
 
     def test_serve_loop_frame_error_exits_2_and_eof_exits_0(self):
-        a, b = socket.socketpair()
-        self.addCleanup(a.close)
-        self.addCleanup(b.close)
+        a, b = self._pair()
         b.sendall(struct.pack("!I", 0))
         rc = w._serve_loop(a, None, bytearray(w.MAX_HEADER), bytearray(4),
                            bytearray(0), (None, 0, None, 0))
         self.assertEqual(rc, 2)
-        a2, b2 = socket.socketpair()
-        self.addCleanup(a2.close)
-        self.addCleanup(b2.close)
+        a2, b2 = self._pair()
         b2.close()
         rc = w._serve_loop(a2, None, bytearray(w.MAX_HEADER), bytearray(4),
                            bytearray(0), (None, 0, None, 0))
@@ -347,14 +345,13 @@ class TestWorkerDispatch(unittest.TestCase):
             fd = os.dup(f.fileno())
             parent, child = socket.socketpair()
             self.addCleanup(parent.close)
+            self.addCleanup(child.close)
             ready = threading.Event()
             result = {}
 
-            child_fd = os.dup(child.fileno())
-
             def serve():
                 ready.set()
-                result["rc"] = w.main(["--fd", str(child_fd)])
+                result["rc"] = w.main(["--fd", str(child.detach())])
 
             with mock.patch.dict(os.environ, {"FXDNA_SHM_FD": str(fd)}):
                 t = threading.Thread(target=serve, daemon=True)
@@ -371,7 +368,7 @@ class TestWorkerDispatch(unittest.TestCase):
                 t.join(10)
             self.assertFalse(t.is_alive())
             self.assertEqual(result["rc"], 0)
-            child.close()
+            self.assertEqual(parent.recv(1), b"")
 
 
 if __name__ == "__main__":
