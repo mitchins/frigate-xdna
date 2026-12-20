@@ -49,6 +49,27 @@ jobs:
         # report` enforces the fail_under floor from pyproject.toml.
         run: make coverage PY=python3
 
+      - name: Measure XDNA1 host-pass coverage with GCC
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=src/frigate_xdna/backends/xdna1/hostpass.c
+          obj=$(mktemp -d)
+          export HOSTPASS_LIB="$obj/libhostpass.so"
+          gcc -O3 -march=x86-64-v3 -ffp-contract=off -fPIC --coverage \
+            -c "$src" -o "$obj/hostpass.o"
+          gcc -shared --coverage "$obj/hostpass.o" -o "$HOSTPASS_LIB" -lm
+          # Use the real source for both suites. Never count mutated copies.
+          PYTHONPATH=src FXDNA_TEST_GCOV=1 python3 -m unittest \
+            tests.unit.test_xdna1_hostpass_fastpath.TestHostPassFastPath \
+            tests.unit.test_xdna1_hostpass.TestNativeDflAndOps
+          test -s "$obj/hostpass.gcda"
+          gcov -b -r -o "$obj" "$src"
+          grep -Fq ":Source:$src" hostpass.c.gcov
+          grep -Eq '^[[:space:]]*[1-9][0-9]*[*]?:' hostpass.c.gcov
+          mkdir -p coverage-c
+          mv hostpass.c.gcov coverage-c/
+
       - name: Ruff lint (Python import hygiene)
         run: python3 -m ruff check src recipes tools packaging tests schemas
 
@@ -79,7 +100,10 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: coverage-xml
-          path: coverage.xml
+          path: |
+            coverage.xml
+            coverage-c/hostpass.c.gcov
+          if-no-files-found: error
           retention-days: 7
 
   sonarqube:
@@ -102,6 +126,9 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: coverage-xml
+
+      - name: Check both coverage reports arrived
+        run: test -s coverage.xml && test -s coverage-c/hostpass.c.gcov
 
       - name: SonarQube Scan
         uses: SonarSource/sonarqube-scan-action@ba9859eae8dd6bd29e412f25ddbbef3d032000f4 # v8.2.2

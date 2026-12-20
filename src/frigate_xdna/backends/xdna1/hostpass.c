@@ -916,13 +916,14 @@ static inline int ranges_disjoint_shifted(Map s, Map d, int shift, int valid_w) 
 }
 
 static inline void copy_shifted_px(
-    const u16 *src0, const u16 *src1, u16 *dst, int off, int n0, int n1, int cw
+    const u16 *src0, long chunk_stride, u16 *dst, int off, int n0, int n1, int cw
 ) {
     if (n0 > 0) {
         memcpy(dst, src0 + off, (size_t)n0 * 2);
     }
     if (n1 > 0) {
-        memcpy(dst + n0, src1, (size_t)n1 * 2);
+        /* Only a split pixel needs the same position in the next NC32HW chunk. */
+        memcpy(dst + n0, src0 + chunk_stride, (size_t)n1 * 2);
     }
     if (cw < 32) {
         memset(dst + cw, 0, (size_t)(32 - cw) * 2);
@@ -930,23 +931,22 @@ static inline void copy_shifted_px(
 }
 
 static void resize_shifted_row(
-    u16 *dst, const u16 *src0, const u16 *src1, int s_lvl, ShiftSpec ss, int cw
+    u16 *dst, const u16 *src0, long chunk_stride, int s_lvl, ShiftSpec ss, int cw
 ) {
     int n0 = cw < ss.lo_n ? cw : ss.lo_n;
-    int n1 = cw > ss.lo_n ? cw - ss.lo_n : 0;
+    int n1 = cw - n0;
     if (ss.scale == 1) {
         for (int sx = 0; sx < s_lvl; sx++) {
-            const u16 *p1 = src1 ? src1 + (long)sx * 32 : NULL;
             copy_shifted_px(
-                src0 + (long)sx * 32, p1, dst + (long)sx * 32, ss.off, n0, n1, cw
+                src0 + (long)sx * 32, chunk_stride, dst + (long)sx * 32,
+                ss.off, n0, n1, cw
             );
         }
         return;
     }
     u16 px[32];
     for (int sx = 0; sx < s_lvl; sx++) {
-        const u16 *p1 = src1 ? src1 + (long)sx * 32 : NULL;
-        copy_shifted_px(src0 + (long)sx * 32, p1, px, ss.off, n0, n1, cw);
+        copy_shifted_px(src0 + (long)sx * 32, chunk_stride, px, ss.off, n0, n1, cw);
         u16 *out = dst + (long)sx * ss.scale * 32;
         for (int rx = 0; rx < ss.scale; rx++) {
             memcpy(out + (long)rx * 32, px, 64);
@@ -956,13 +956,13 @@ static void resize_shifted_row(
 
 static void resize_shifted_chunk(u16 *a, Map s, Map d, int cb_d, ShiftSpec ss) {
     int rem = ss.valid_w - cb_d * 32;
-    int cw = rem <= 0 ? 0 : (rem < 32 ? rem : 32);
-    if (cw == 0) {
+    if (rem <= 0) {
         for (int dy = 0; dy < d.lvl; dy++) {
             memset(a + PIX32(d, cb_d, dy, 0), 0, (size_t)d.lvl * 64);
         }
         return;
     }
+    int cw = rem < 32 ? rem : 32;
     int cb_s = ss.base_cb_s + cb_d;
     if (ss.off == 0 && cw == 32 && ss.scale == 1) {
         for (int sy = 0; sy < s.lvl; sy++) {
@@ -970,12 +970,10 @@ static void resize_shifted_chunk(u16 *a, Map s, Map d, int cb_d, ShiftSpec ss) {
         }
         return;
     }
-    int has_hi = cw > ss.lo_n;
     for (int sy = 0; sy < s.lvl; sy++) {
         u16 *dst0 = a + PIX32(d, cb_d, sy * ss.scale, 0);
         const u16 *src0 = a + PIX32(s, cb_s, sy, 0);
-        const u16 *src1 = has_hi ? a + PIX32(s, cb_s + 1, sy, 0) : NULL;
-        resize_shifted_row(dst0, src0, src1, s.lvl, ss, cw);
+        resize_shifted_row(dst0, src0, s.pix * 32, s.lvl, ss, cw);
         for (int ry = 1; ry < ss.scale; ry++) {
             memcpy(a + PIX32(d, cb_d, sy * ss.scale + ry, 0), dst0, (size_t)d.lvl * 64);
         }

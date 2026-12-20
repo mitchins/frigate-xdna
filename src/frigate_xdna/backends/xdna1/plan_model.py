@@ -1268,7 +1268,7 @@ class _Emitter:
             return "host" if has_copy else "zero"
         return "zero"
 
-    def _node_deps(self, nodes):
+    def _producer_indices(self, nodes):
         prod_idx = {}
         for idx, n in enumerate(nodes):
             for o in n.output:
@@ -1276,15 +1276,19 @@ class _Emitter:
                     prod_idx[o] = idx
             if n.op_type == "Conv" and n.output[0] in self.maps.silu:
                 prod_idx[self.maps.silu[n.output[0]]] = idx
-        deps = []
-        for n in nodes:
-            d = {prod_idx[t] for t in n.input if t in prod_idx}
-            if n.op_type in ("Concat", "Add", "Sum"):
-                for src, _dst in self.placement.copy_ops.get(n.output[0], ()):
-                    if src in prod_idx:
-                        d.add(prod_idx[src])
-            deps.append(d)
+        return prod_idx
+
+    def _input_deps(self, n, prod_idx):
+        deps = {prod_idx[t] for t in n.input if t in prod_idx}
+        if n.op_type in ("Concat", "Add", "Sum"):
+            for src, _dst in self.placement.copy_ops.get(n.output[0], ()):
+                if src in prod_idx:
+                    deps.add(prod_idx[src])
         return deps
+
+    def _node_deps(self, nodes):
+        prod_idx = self._producer_indices(nodes)
+        return [self._input_deps(n, prod_idx) for n in nodes]
 
     def _emit_host_node(self, n):
         op = n.op_type
