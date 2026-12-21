@@ -1,0 +1,21 @@
+# XDNA1 appliance builder venv (/build/venv): hash-pinned packaging/build tools.
+# Installed with --require-hashes in packaging/xdna1/Dockerfile. Reviewed
+# 2026-12-21; regenerate and re-review to change anything.
+build==1.6.1 \
+    --hash=sha256:ecd351a4be9d35a9eaaba244a7687143c9c7d4aea6ac964e7e7ddab20cbcf4e7
+# build-1.6.1-py3-none-any.whl
+numpy==2.5.5 \
+    --hash=sha256:c48960d420e90cf305cb1fde0d4e6082cc90512cda87a9acf0b6e04e91cf4abe
+# numpy-2.5.5-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+packaging==26.0 \
+    --hash=sha256:b36f1fef9334a5588b4166f8bcd26a14e521f2b55e6b9de3aaa80d3ff7a37529
+# packaging-26.0-py3-none-any.whl
+pyproject-hooks==1.3.3 \
+    --hash=sha256:5fc53fdac9f7bd63fbcdc868fb5f90b4784d78a53a3d3388cd738b807441a20b
+# pyproject_hooks-1.3.3-py3-none-any.whl
+setuptools==84.0.0 \
+    --hash=sha256:51a52592b3b99e102b609654876bd65f19f999935166d1352678931132b0c670
+# setuptools-84.0.0-py3-none-any.whl
+wheel==0.48.0 \
+    --hash=sha256:3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab
+# wheel-0.48.0-py3-none-any.whl
