@@ -193,13 +193,19 @@ def _python_evidence_rows(packages: list[dict]) -> list[dict]:
     return rows
 
 
-def evidence_fingerprints(components: dict) -> dict:
-    project_bundle = {
-        "project": components["project"],
+def _project_evidence_bundle(components: dict) -> dict:
+    project = dict(components["project"])
+    project.pop("release_version", None)
+    return {
+        "project": project,
         "derived_kernels": components["derived_kernels"],
         "bundled_libraries": components["bundled_libraries"],
         "bundled_fixtures": components["bundled_fixtures"],
     }
+
+
+def evidence_fingerprints(components: dict) -> dict:
+    project_bundle = _project_evidence_bundle(components)
     return {
         "ubuntu_packages": _payload_fingerprint(
             _ubuntu_evidence_rows(components["ubuntu_packages"])

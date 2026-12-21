@@ -303,6 +303,21 @@ class TestEvidenceReconciliation(unittest.TestCase):
         self.assertFalse(drift_report["publication_gate"]["available"])
         self.assertTrue(drift_report["publication_gate"]["drift"])
 
+    def test_project_fingerprint_ignores_candidate_version(self):
+        rehearsal = base_inputs()
+        candidate = base_inputs()
+        candidate["version"] = "0.1.0-rc.1"
+        first = de.build_distribution_evidence(rehearsal)
+        second = de.build_distribution_evidence(candidate)
+        self.assertEqual(
+            first["evidence_fingerprints"]["project_bundled"],
+            second["evidence_fingerprints"]["project_bundled"],
+        )
+        self.assertNotEqual(
+            first["components"]["project"]["release_version"],
+            second["components"]["project"]["release_version"],
+        )
+
     def test_gate_rejects_evidence_hash_or_source_ref_change(self):
         inputs = base_inputs()
         report = de.build_distribution_evidence(inputs)
