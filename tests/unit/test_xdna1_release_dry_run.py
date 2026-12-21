@@ -9,7 +9,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "tools" / "xdna1" / "release_dry_run.py"
 SPEC = importlib.util.spec_from_file_location("xdna1_release_dry_run", SCRIPT)
-assert SPEC and SPEC.loader
+if SPEC is None or SPEC.loader is None:
+    raise RuntimeError(f"cannot load {SCRIPT}")
 dry = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(dry)
 
@@ -163,25 +164,26 @@ class TestIdentityAndComponents(unittest.TestCase):
         ))
 
     def test_identity_rejects_mismatched_label_or_baked_revision(self):
-        labels = self._labels()
-        labels[dry.LABEL_REVISION] = "c" * 40
+        valid_labels = self._labels()
+        valid_baked = self._baked()
+        manifest = self._manifest()
+        version_line = (
+            f"fxdna 0.0.0-rc.0 revision={'b' * 40} "
+            "channel=release-candidate"
+        )
+        bad_labels = dict(valid_labels)
+        bad_labels[dry.LABEL_REVISION] = "c" * 40
         with self.assertRaises(dry.DryRunError):
             dry.validate_identity(
                 "0.0.0-rc.0", "b" * 40, "2026-12-21T00:00:00Z",
-                labels, self._baked(),
-                f"fxdna 0.0.0-rc.0 revision={'b' * 40} "
-                "channel=release-candidate",
-                self._manifest(),
+                bad_labels, valid_baked, version_line, manifest,
             )
-        baked = self._baked()
-        baked["revision"] = "c" * 40
+        bad_baked = dict(valid_baked)
+        bad_baked["revision"] = "c" * 40
         with self.assertRaises(dry.DryRunError):
             dry.validate_identity(
                 "0.0.0-rc.0", "b" * 40, "2026-12-21T00:00:00Z",
-                self._labels(), baked,
-                f"fxdna 0.0.0-rc.0 revision={'b' * 40} "
-                "channel=release-candidate",
-                self._manifest(),
+                valid_labels, bad_baked, version_line, manifest,
             )
 
     def test_required_components_and_negative_tests(self):

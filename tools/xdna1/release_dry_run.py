@@ -68,6 +68,23 @@ SENSITIVE_ENV_NAMES = frozenset(
     {"PLUS_API_KEY", "B2_APP_KEY", "B2_APPLICATION_KEY", "SONAR_TOKEN",
      "GH_TOKEN", "GITHUB_TOKEN"}
 )
+REVISION_RE = r"[0-9a-f]{40}"
+SHA256_RE = r"[0-9a-f]{64}"
+SERVE_PYTHON = "/opt/fxdna/venv/bin/python"
+COMPILE_PYTHON = "/opt/fxdna/compile-venv/bin/python"
+COMPILE_MODULE = "frigate_xdna.backends.xdna1.compile_model"
+SH = "/bin/sh"
+APT_PACKAGES_FILE = "apt-packages.txt"
+PY_SERVE_FILE = "python-serve-packages.json"
+PY_COMPILE_FILE = "python-compile-packages.json"
+COMPONENT_MAP_OUT = "xdna1-component-map.json"
+COMPILE_SUMMARY_FILE = "compile-summary.json"
+RECONCILIATION_FILE = "requirements-reconciliation.json"
+SANITY_SUMMARY_FILE = "sanity-summary.json"
+SBOM_FILE = "sbom.json"
+MANIFEST_FILE = "release-manifest.json"
+CHECKSUMS_FILE = "checksums.sha256"
+SCRATCH_DIR = "/data/fxdna-dry-run"
 
 COMPONENT_INSPECT_PY = r"""
 import hashlib
@@ -232,7 +249,7 @@ graph = helper.make_graph(
 model = shape_inference.infer_shapes(
     helper.make_model(graph, opset_imports=[helper.make_opsetid("", 14)])
 )
-path = "/tmp/fxdna-dry-run/model.onnx"
+path = "/data/fxdna-dry-run/model.onnx"
 save(model, path)
 with open(path, "rb") as handle:
     data = handle.read()
@@ -251,8 +268,8 @@ import json
 
 from frigate_xdna.backends.xdna1 import plan_io
 
-artifact = "/tmp/fxdna-dry-run/model.rai"
-model_path = "/tmp/fxdna-dry-run/model.onnx"
+artifact = "/data/fxdna-dry-run/model.rai"
+model_path = "/data/fxdna-dry-run/model.onnx"
 with open(model_path, "rb") as handle:
     model_bytes = handle.read()
 with open(artifact, "rb") as handle:
@@ -406,7 +423,8 @@ def docker(args: list[str], *, check: bool = True,
 
 def restricted_run(image_id: str, args: list[str], *,
                    entrypoint: str | None = None,
-                   input_text: str | None = None) -> subprocess.CompletedProcess:
+                   input_text: str | None = None,
+                   check: bool = True) -> subprocess.CompletedProcess:
     cmd = [
         "docker", "run", "--rm", "--network", "none", "--read-only",
         "--tmpfs", "/tmp:rw,mode=1777,size=2g",
@@ -419,7 +437,7 @@ def restricted_run(image_id: str, args: list[str], *,
         cmd.extend(["--entrypoint", entrypoint])
     cmd.append(image_id)
     cmd.extend(args)
-    return run_cmd(cmd, input_text=input_text)
+    return run_cmd(cmd, input_text=input_text, check=check)
 
 
 def container_exec(container: str, args: list[str], *,
@@ -439,15 +457,28 @@ def git_value(*args: str) -> str:
     return run_cmd(["git", "-C", str(REPO), *args]).stdout.strip()
 
 
+def _validate_sha(label: str, value: str) -> None:
+    if not re.fullmatch(REVISION_RE, value):
+        raise DryRunError(f"malformed {label}: {value!r}")
+
+
+def _checkout_kind(event: str, pr_head: str, revision: str) -> str:
+    if event != "pull_request":
+        return "branch_head" if event == "push" else "local_checkout"
+    if not pr_head:
+        return "pull_request"
+    if pr_head == revision:
+        return "pull_request_head"
+    return "pull_request_test_merge"
+
+
 def checkout_metadata() -> dict:
     if git_value("status", "--porcelain"):
         raise DryRunError("refusing dry run from a dirty checkout")
     revision = git_value("rev-parse", "HEAD")
     tree = git_value("rev-parse", "HEAD^{tree}")
-    if not re.fullmatch(r"[0-9a-f]{40}", revision):
-        raise DryRunError(f"unexpected HEAD revision: {revision!r}")
-    if not re.fullmatch(r"[0-9a-f]{40}", tree):
-        raise DryRunError(f"unexpected HEAD tree: {tree!r}")
+    _validate_sha("HEAD revision", revision)
+    _validate_sha("HEAD tree", tree)
     github_sha = os.environ.get("GITHUB_SHA", "").strip()
     if github_sha and github_sha != revision:
         raise DryRunError(
@@ -459,25 +490,17 @@ def checkout_metadata() -> dict:
     event = event or "local"
     pr_head = os.environ.get("PR_HEAD_SHA", "").strip()
     pr_base = os.environ.get("PR_BASE_SHA", "").strip()
-    for label, value in (("PR_HEAD_SHA", pr_head), ("PR_BASE_SHA", pr_base)):
-        if value and not re.fullmatch(r"[0-9a-f]{40}", value):
-            raise DryRunError(f"malformed {label}: {value!r}")
-    if event == "pull_request" and pr_head and pr_head != revision:
-        kind = "pull_request_test_merge"
-    elif event == "pull_request" and pr_head == revision:
-        kind = "pull_request_head"
-    elif event == "pull_request":
-        kind = "pull_request"
-    elif event == "push":
-        kind = "branch_head"
-    else:
-        kind = "local_checkout"
+    if pr_head:
+        _validate_sha("PR_HEAD_SHA", pr_head)
+    if pr_base:
+        _validate_sha("PR_BASE_SHA", pr_base)
+    kind = _checkout_kind(event, pr_head, revision)
+    branch_head = pr_head if kind.startswith("pull_request") and pr_head else revision
     return {
         "source_sha": revision,
         "source_tree": tree,
         "checkout_kind": kind,
-        "branch_head_sha": pr_head if kind.startswith("pull_request") and pr_head
-        else revision,
+        "branch_head_sha": branch_head,
         "pr_head_sha": pr_head or None,
         "pr_base_sha": pr_base or None,
         "pr_test_merge_sha": (
@@ -613,44 +636,59 @@ def get_version_output(image_id: str) -> str:
     return proc.stdout.strip()
 
 
-def check_help_doctor_health(image_id: str) -> dict:
-    help_proc = restricted_run(image_id, ["--help"])
-    if "usage:" not in help_proc.stdout.lower() or "health" not in help_proc.stdout:
+def _check_help(image_id: str) -> int:
+    proc = restricted_run(image_id, ["--help"])
+    if "usage:" not in proc.stdout.lower() or "health" not in proc.stdout:
         raise DryRunError("fxdna --help output is missing expected commands")
-    doctor_proc = restricted_run(image_id, ["doctor"])
+    return proc.returncode
+
+
+def _check_doctor(image_id: str) -> tuple[int, dict]:
+    proc = restricted_run(image_id, ["doctor"])
     try:
-        doctor = json.loads(doctor_proc.stdout)
+        doctor = json.loads(proc.stdout)
     except ValueError as exc:
         raise DryRunError(f"fxdna doctor output is not JSON: {exc}") from exc
     if doctor.get("note") != "passive checks only; no NPU probed":
         raise DryRunError("fxdna doctor did not report passive-only checks")
     if not isinstance(doctor.get("checks"), list) or not doctor["checks"]:
         raise DryRunError("fxdna doctor returned no checks")
-    health_proc = restricted_run(image_id, ["health", "--ready"], )
-    if health_proc.returncode != 3:
+    return proc.returncode, doctor
+
+
+def _check_health_ready(image_id: str) -> tuple[int, dict]:
+    proc = restricted_run(image_id, ["health", "--ready"], check=False)
+    if proc.returncode != 3:
         raise DryRunError(
-            f"health --ready without daemon returned {health_proc.returncode}, want 3"
+            f"health --ready without daemon returned {proc.returncode}, want 3"
         )
     try:
-        health = json.loads(health_proc.stdout)
+        health = json.loads(proc.stdout)
     except ValueError as exc:
         raise DryRunError(f"health --ready output is not JSON: {exc}") from exc
     if health.get("alive") is not False or health.get("ready") is not False:
         raise DryRunError("health --ready without daemon did not report unavailable")
     if "daemon unreachable" not in str(health.get("reason", "")):
         raise DryRunError("health --ready reason is not daemon-unreachable")
+    return proc.returncode, health
+
+
+def check_help_doctor_health(image_id: str) -> dict:
+    help_exit = _check_help(image_id)
+    doctor_exit, doctor = _check_doctor(image_id)
+    health_exit, health = _check_health_ready(image_id)
     return {
-        "help_exit": help_proc.returncode,
-        "doctor_exit": doctor_proc.returncode,
+        "help_exit": help_exit,
+        "doctor_exit": doctor_exit,
         "doctor": doctor,
-        "health_ready_exit": health_proc.returncode,
+        "health_ready_exit": health_exit,
         "health_ready": health,
     }
 
 
 def inspect_components(image_id: str) -> dict:
     proc = restricted_run(
-        image_id, ["-"], entrypoint="/opt/fxdna/venv/bin/python",
+        image_id, ["-"], entrypoint=SERVE_PYTHON,
         input_text=COMPONENT_INSPECT_PY,
     )
     try:
@@ -668,7 +706,7 @@ def validate_required_components(components: dict) -> bool:
 
 def check_compile_environment(image_id: str) -> dict:
     proc = restricted_run(
-        image_id, ["-"], entrypoint="/opt/fxdna/compile-venv/bin/python",
+        image_id, ["-"], entrypoint=COMPILE_PYTHON,
         input_text=COMPILE_ENV_PY,
     )
     try:
@@ -677,7 +715,7 @@ def check_compile_environment(image_id: str) -> dict:
         raise DryRunError(f"compile env output is not JSON: {exc}") from exc
     if info.get("has_onnxruntime") is not False:
         raise DryRunError("compile environment unexpectedly has onnxruntime")
-    if info.get("compile_model") != "frigate_xdna.backends.xdna1.compile_model":
+    if info.get("compile_model") != COMPILE_MODULE:
         raise DryRunError("compile environment did not import compile_model")
     return info
 
@@ -685,15 +723,15 @@ def check_compile_environment(image_id: str) -> dict:
 def get_compiler_identity(image_id: str) -> dict:
     proc = restricted_run(
         image_id,
-        ["-m", "frigate_xdna.backends.xdna1.compile_model", "--identity"],
-        entrypoint="/opt/fxdna/compile-venv/bin/python",
+        ["-m", COMPILE_MODULE, "--identity"],
+        entrypoint=COMPILE_PYTHON,
     )
     try:
         ident = json.loads(proc.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError) as exc:
         raise DryRunError(f"compiler --identity output is not JSON: {exc}") from exc
     for key in ("recipe_config_sha256", "payload_sha256"):
-        if not re.fullmatch(r"[0-9a-f]{64}", str(ident.get(key, ""))):
+        if not re.fullmatch(SHA256_RE, str(ident.get(key, ""))):
             raise DryRunError(f"compiler identity has invalid {key}")
     toolchain = str(ident.get("toolchain", ""))
     if "mlir-aie=" not in toolchain or "llvm-aie=" not in toolchain:
@@ -703,15 +741,15 @@ def get_compiler_identity(image_id: str) -> dict:
 
 def check_hygiene(image_id: str) -> dict:
     proc = restricted_run(
-        image_id, ["-"], entrypoint="/opt/fxdna/venv/bin/python",
+        image_id, ["-"], entrypoint=SERVE_PYTHON,
         input_text=HYGIENE_PY,
     )
     try:
         hygiene = json.loads(proc.stdout)
     except ValueError as exc:
         raise DryRunError(f"hygiene scan output is not JSON: {exc}") from exc
-    marker = restricted_run(image_id, ["-c", MARKER_GREP], entrypoint="/bin/sh")
-    creds = restricted_run(image_id, ["-c", CREDENTIAL_GREP], entrypoint="/bin/sh")
+    marker = restricted_run(image_id, ["-c", MARKER_GREP], entrypoint=SH)
+    creds = restricted_run(image_id, ["-c", CREDENTIAL_GREP], entrypoint=SH)
     hygiene["test_fixture_markers"] = [
         line for line in marker.stdout.splitlines() if line.strip()
     ]
@@ -730,7 +768,7 @@ def check_hygiene(image_id: str) -> dict:
     return hygiene
 
 
-def check_legal(image_id: str, components: dict, component_map: dict) -> dict:
+def check_legal(components: dict, component_map: dict) -> dict:
     if component_map.get("schema_version") != 1:
         raise DryRunError("component map schema_version is not 1")
     if not component_map.get("components") or not component_map.get(
@@ -762,7 +800,7 @@ def apt_inventory(image_id: str) -> list[dict]:
     proc = restricted_run(
         image_id,
         ["-c", "dpkg-query -W -f='${Package} ${Version} ${Architecture}\\n' | sort"],
-        entrypoint="/bin/sh",
+        entrypoint=SH,
     )
     packages = []
     for line in proc.stdout.splitlines():
@@ -917,6 +955,73 @@ def validate_sbom(path: Path) -> dict:
     }
 
 
+def _parse_phase_events(stdout: str) -> tuple[list[dict], list[str], dict]:
+    phase_events = []
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and "phase" in event:
+            phase_events.append(event)
+    phases = [event["phase"] for event in phase_events]
+    for required in ("PLANNING", "PLANNED", "PACKING", "DONE"):
+        if required not in phases:
+            raise DryRunError(
+                f"compile output is missing phase {required}: {phases}"
+            )
+    if "STREAM" not in phases:
+        raise DryRunError(f"compile built no streams: {phases}")
+    planned = next(
+        event for event in phase_events if event["phase"] == "PLANNED"
+    )
+    done = next(event for event in phase_events if event["phase"] == "DONE")
+    if done.get("target") != "npu":
+        raise DryRunError(f"compile target is not npu: {done.get('target')}")
+    return phase_events, phases, planned
+
+
+def _parse_stream_check(stdout: str) -> tuple[list[str], dict]:
+    lines = [line for line in stdout.splitlines() if line.strip()]
+    checked = {}
+    for line in lines:
+        match = re.match(r"^(seg\d+_\d+)\s+\d+ layers, (\d+) problems$", line)
+        if match:
+            checked[match.group(1)] = int(match.group(2))
+    return lines, checked
+
+
+def _verify_readback(fixture: dict, planned: dict, readback: dict,
+                     checked: dict, check_lines: list[str]) -> None:
+    expected_segments = set()
+    for a, b in readback["segments"]:
+        expected_segments.add(f"seg{int(a)}_{int(b)}")
+    if readback["format"] != "xdna1-bf16-v2":
+        raise DryRunError(f"unexpected artifact format: {readback['format']}")
+    if readback["target"] != "npu":
+        raise DryRunError(f"artifact target is not npu: {readback['target']}")
+    if not (
+        fixture["sha256"] == readback["model_sha256"]
+        == readback["source_sha256"]
+    ):
+        raise DryRunError("artifact source_sha256 does not match fixture")
+    if readback["expected_segment_members"] != readback["actual_segment_members"]:
+        raise DryRunError("artifact segment members do not match plan")
+    if not expected_segments or set(checked) != expected_segments:
+        raise DryRunError(
+            f"check_stream segments {sorted(checked)} != "
+            f"artifact segments {sorted(expected_segments)}"
+        )
+    if any(checked.values()):
+        raise DryRunError(f"check_stream reported problems: {checked}")
+    if "segments not in the plan" in "\n".join(check_lines):
+        raise DryRunError("check_stream found unexpected extra segments")
+    if planned.get("layers") != readback.get("layers"):
+        raise DryRunError("artifact layer count does not match compile plan")
+    if planned.get("segments") != len(readback["segments"]):
+        raise DryRunError("artifact segment count does not match compile plan")
+
+
 def compile_fixture(image_id: str) -> dict:
     name = f"fxdna-xdna1-dry-run-{os.getpid()}"
     docker(["rm", "-f", name], check=False)
@@ -925,105 +1030,45 @@ def compile_fixture(image_id: str) -> dict:
         "--tmpfs", "/tmp:rw,mode=1777,size=2g",
         "--tmpfs", "/data:rw,mode=1777,size=1g",
         "--env", "PYTHONDONTWRITEBYTECODE=1",
-        "--entrypoint", "/bin/sh", image_id, "-c", "sleep 900",
+        "--entrypoint", SH, image_id, "-c", "sleep 900",
     ])
-    scratch = "/tmp/fxdna-dry-run"
-    compile_env = {
-        "HOME": f"{scratch}/home", "TMPDIR": f"{scratch}/tmp"
-    }
+    scratch = SCRATCH_DIR
+    compile_env = {"HOME": f"{scratch}/home", "TMPDIR": f"{scratch}/temp"}
     try:
         container_exec(name, [
-            "/bin/sh", "-c",
-            f"mkdir -p {scratch}/home {scratch}/tmp {scratch}/build",
+            SH, "-c",
+            f"mkdir -p {scratch}/home {scratch}/temp {scratch}/build",
         ])
         fixture_proc = container_exec(
-            name, ["/opt/fxdna/compile-venv/bin/python", "-"],
+            name, [COMPILE_PYTHON, "-"],
             input_text=FIXTURE_PY, extra_env=compile_env,
         )
         fixture = json.loads(fixture_proc.stdout.strip().splitlines()[-1])
         compile_proc = container_exec(
             name, [
-                "/opt/fxdna/compile-venv/bin/python", "-m",
-                "frigate_xdna.backends.xdna1.compile_model",
+                COMPILE_PYTHON, "-m", COMPILE_MODULE,
                 f"{scratch}/model.onnx", f"{scratch}/build",
                 f"{scratch}/model.rai", "1", "npu",
             ],
             extra_env=compile_env,
         )
-        phase_events = []
-        for line in compile_proc.stdout.splitlines():
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(event, dict) and "phase" in event:
-                phase_events.append(event)
-        phases = [event["phase"] for event in phase_events]
-        for required in ("PLANNING", "PLANNED", "PACKING", "DONE"):
-            if required not in phases:
-                raise DryRunError(
-                    f"compile output is missing phase {required}: {phases}"
-                )
-        if "STREAM" not in phases:
-            raise DryRunError(f"compile built no streams: {phases}")
-        planned = next(
-            event for event in phase_events if event["phase"] == "PLANNED"
-        )
-        done = next(event for event in phase_events if event["phase"] == "DONE")
-        if done.get("target") != "npu":
-            raise DryRunError(f"compile target is not npu: {done.get('target')}")
+        phase_events, phases, planned = _parse_phase_events(compile_proc.stdout)
         docker(["cp", str(REPO / "tools/xdna1/check_stream.py"),
                 f"{name}:{scratch}/check_stream.py"])
         check_proc = container_exec(
             name, [
-                "/opt/fxdna/venv/bin/python", f"{scratch}/check_stream.py",
+                SERVE_PYTHON, f"{scratch}/check_stream.py",
                 f"{scratch}/build", f"{scratch}/model.onnx",
             ],
             extra_env=compile_env,
         )
-        check_lines = [
-            line for line in check_proc.stdout.splitlines() if line.strip()
-        ]
-        checked = {}
-        for line in check_lines:
-            match = re.match(r"^(seg\d+_\d+)\s+\d+ layers, (\d+) problems$", line)
-            if match:
-                checked[match.group(1)] = int(match.group(2))
+        check_lines, checked = _parse_stream_check(check_proc.stdout)
         readback_proc = container_exec(
-            name, ["/opt/fxdna/venv/bin/python", "-"],
+            name, [SERVE_PYTHON, "-"],
             input_text=READBACK_PY, extra_env=compile_env,
         )
         readback = json.loads(readback_proc.stdout.strip().splitlines()[-1])
-        expected_segments = {
-            f"seg{int(a)}_{int(b)}" for a, b in readback["segments"]
-        }
-        if readback["format"] != "xdna1-bf16-v2":
-            raise DryRunError(f"unexpected artifact format: {readback['format']}")
-        if readback["target"] != "npu":
-            raise DryRunError(f"artifact target is not npu: {readback['target']}")
-        if not (
-            fixture["sha256"] == readback["model_sha256"]
-            == readback["source_sha256"]
-        ):
-            raise DryRunError("artifact source_sha256 does not match fixture")
-        if (
-            readback["expected_segment_members"]
-            != readback["actual_segment_members"]
-        ):
-            raise DryRunError("artifact segment members do not match plan")
-        if not expected_segments or set(checked) != expected_segments:
-            raise DryRunError(
-                f"check_stream segments {sorted(checked)} != "
-                f"artifact segments {sorted(expected_segments)}"
-            )
-        if any(problems for problems in checked.values()):
-            raise DryRunError(f"check_stream reported problems: {checked}")
-        if "segments not in the plan" in "\n".join(check_lines):
-            raise DryRunError("check_stream found unexpected extra segments")
-        if planned.get("layers") != readback.get("layers"):
-            raise DryRunError("artifact layer count does not match compile plan")
-        if planned.get("segments") != len(readback["segments"]):
-            raise DryRunError("artifact segment count does not match compile plan")
+        _verify_readback(fixture, planned, readback, checked, check_lines)
         return {
             "schema_version": 1,
             "target": "npu",
@@ -1152,10 +1197,10 @@ def run_negative_tests(version: str, revision: str, created: str,
 def write_checksums(out_dir: Path) -> Path:
     files = sorted(
         path for path in out_dir.iterdir()
-        if path.is_file() and path.name != "checksums.sha256"
+        if path.is_file() and path.name != CHECKSUMS_FILE
     )
     lines = [f"{sha256_file(path)}  {path.name}" for path in files]
-    target = out_dir / "checksums.sha256"
+    target = out_dir / CHECKSUMS_FILE
     target.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return target
 
@@ -1214,20 +1259,18 @@ def run_dry_run() -> None:
     compile_env = check_compile_environment(image_id)
     compiler_identity = get_compiler_identity(image_id)
     hygiene = check_hygiene(image_id)
-    legal = check_legal(image_id, component_data, component_map)
+    legal = check_legal(component_data, component_map)
 
     apt_packages = apt_inventory(image_id)
     apt_text = "".join(
         f"{pkg['name']} {pkg['version']} {pkg['arch']}\n"
         for pkg in apt_packages
     )
-    (OUT_DIR / "apt-packages.txt").write_text(apt_text, encoding="utf-8")
-    serve_inv = python_inventory(image_id, "/opt/fxdna/venv/bin/python")
-    compile_inv = python_inventory(
-        image_id, "/opt/fxdna/compile-venv/bin/python"
-    )
-    write_json(OUT_DIR / "python-serve-packages.json", serve_inv)
-    write_json(OUT_DIR / "python-compile-packages.json", compile_inv)
+    (OUT_DIR / APT_PACKAGES_FILE).write_text(apt_text, encoding="utf-8")
+    serve_inv = python_inventory(image_id, SERVE_PYTHON)
+    compile_inv = python_inventory(image_id, COMPILE_PYTHON)
+    write_json(OUT_DIR / PY_SERVE_FILE, serve_inv)
+    write_json(OUT_DIR / PY_COMPILE_FILE, compile_inv)
     serve_recon = reconcile_one(serve_pins, serve_inv)
     compile_recon = reconcile_one(compile_pins, compile_inv)
     if not serve_recon["ok"] or not compile_recon["ok"]:
@@ -1235,17 +1278,17 @@ def run_dry_run() -> None:
             "Python environment does not match pins: "
             + json.dumps({"serve": serve_recon, "compile": compile_recon})
         )
-    (OUT_DIR / "xdna1-component-map.json").write_bytes(component_map_bytes)
+    (OUT_DIR / COMPONENT_MAP_OUT).write_bytes(component_map_bytes)
 
     compile_summary = compile_fixture(image_id)
-    write_json(OUT_DIR / "compile-summary.json", compile_summary)
+    write_json(OUT_DIR / COMPILE_SUMMARY_FILE, compile_summary)
 
     sbom = build_sbom(
         meta, version, image_id, revision, apt_packages, serve_inv,
         compile_inv, serve_pins, compile_pins,
         sha256_bytes(component_map_bytes),
     )
-    sbom_path = OUT_DIR / "sbom.json"
+    sbom_path = OUT_DIR / SBOM_FILE
     write_json(sbom_path, sbom)
     sbom_validation = validate_sbom(sbom_path)
     reconciliation = {
@@ -1269,7 +1312,7 @@ def run_dry_run() -> None:
         "sbom_validation": sbom_validation,
         "ok": True,
     }
-    write_json(OUT_DIR / "requirements-reconciliation.json", reconciliation)
+    write_json(OUT_DIR / RECONCILIATION_FILE, reconciliation)
 
     floating_inputs = [
         "Ubuntu apt package versions are resolved at build time from the "
@@ -1328,30 +1371,24 @@ def run_dry_run() -> None:
         "gcc_version": component_data["gcc_version"],
         "libhostpass_sha256": library["sha256"],
         "worker_launcher_sha256": launcher["sha256"],
-        "apt_packages": "apt-packages.txt",
-        "apt_packages_sha256": sha256_file(OUT_DIR / "apt-packages.txt"),
-        "python_serve_packages": "python-serve-packages.json",
-        "python_serve_packages_sha256": sha256_file(
-            OUT_DIR / "python-serve-packages.json"
-        ),
-        "python_compile_packages": "python-compile-packages.json",
+        "apt_packages": APT_PACKAGES_FILE,
+        "apt_packages_sha256": sha256_file(OUT_DIR / APT_PACKAGES_FILE),
+        "python_serve_packages": PY_SERVE_FILE,
+        "python_serve_packages_sha256": sha256_file(OUT_DIR / PY_SERVE_FILE),
+        "python_compile_packages": PY_COMPILE_FILE,
         "python_compile_packages_sha256": sha256_file(
-            OUT_DIR / "python-compile-packages.json"
+            OUT_DIR / PY_COMPILE_FILE
         ),
-        "sbom": "sbom.json",
+        "sbom": SBOM_FILE,
         "sbom_sha256": sha256_file(sbom_path),
-        "requirements_reconciliation": "requirements-reconciliation.json",
+        "requirements_reconciliation": RECONCILIATION_FILE,
         "requirements_reconciliation_sha256": sha256_file(
-            OUT_DIR / "requirements-reconciliation.json"
+            OUT_DIR / RECONCILIATION_FILE
         ),
-        "component_map": "xdna1-component-map.json",
-        "component_map_sha256": sha256_file(
-            OUT_DIR / "xdna1-component-map.json"
-        ),
-        "compile_summary": "compile-summary.json",
-        "compile_summary_sha256": sha256_file(
-            OUT_DIR / "compile-summary.json"
-        ),
+        "component_map": COMPONENT_MAP_OUT,
+        "component_map_sha256": sha256_file(OUT_DIR / COMPONENT_MAP_OUT),
+        "compile_summary": COMPILE_SUMMARY_FILE,
+        "compile_summary_sha256": sha256_file(OUT_DIR / COMPILE_SUMMARY_FILE),
         "built_at": created,
         "builder": (
             "github-hosted runner"
@@ -1406,15 +1443,15 @@ def run_dry_run() -> None:
         "sbom_validation": sbom_validation,
         "ok": True,
     }
-    write_json(OUT_DIR / "sanity-summary.json", sanity)
-    manifest["sanity_summary"] = "sanity-summary.json"
+    write_json(OUT_DIR / SANITY_SUMMARY_FILE, sanity)
+    manifest["sanity_summary"] = SANITY_SUMMARY_FILE
     manifest["sanity_summary_sha256"] = sha256_file(
-        OUT_DIR / "sanity-summary.json"
+        OUT_DIR / SANITY_SUMMARY_FILE
     )
     validate_identity(
         version, revision, created, labels, baked, version_output, manifest
     )
-    write_json(OUT_DIR / "release-manifest.json", manifest)
+    write_json(OUT_DIR / MANIFEST_FILE, manifest)
     ensure_records_only(OUT_DIR)
     write_checksums(OUT_DIR)
     print(
