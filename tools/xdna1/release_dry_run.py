@@ -544,8 +544,8 @@ def check_dockerfile_pins(path: Path) -> dict:
     }
 
 
-def parse_requirement_file(path: Path) -> dict:
-    pins = {}
+def _read_requirement_blocks(path: Path) -> list[dict]:
+    blocks = []
     current = None
     for raw in path.read_text(encoding="utf-8").splitlines():
         stripped = raw.strip()
@@ -561,20 +561,25 @@ def parse_requirement_file(path: Path) -> dict:
         if not match:
             raise DryRunError(f"unparsed requirement in {path}: {raw!r}")
         current = {
-            "name": match.group(1), "version": match.group(2), "hashes": 0
+            "name": match.group(1),
+            "version": match.group(2),
+            "hashes": 1 if "--hash=sha256:" in stripped else 0,
         }
-        if "--hash=sha256:" in stripped:
-            current["hashes"] += 1
-        key = normalize_name(current["name"])
-        if key in pins:
-            raise DryRunError(f"duplicate requirement {key} in {path}")
-        pins[key] = current
-    if not pins:
+        blocks.append(current)
+    return blocks
+
+
+def parse_requirement_file(path: Path) -> dict:
+    blocks = _read_requirement_blocks(path)
+    if not blocks:
         raise DryRunError(f"no pinned requirements in {path}")
     result = {}
-    for key, entry in pins.items():
+    for entry in blocks:
         if entry["hashes"] < 1:
             raise DryRunError(f"{entry['name']} in {path} lacks a sha256 hash")
+        key = normalize_name(entry["name"])
+        if key in result:
+            raise DryRunError(f"duplicate requirement {key} in {path}")
         result[key] = entry["version"]
     return result
 
