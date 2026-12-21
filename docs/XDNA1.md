@@ -25,7 +25,12 @@ but nothing is published.
 - **Inside each image** the compile and inference environments stay separate.
 - **CI.** `build.yml` builds this image on every PR without pushing it. The XDNA2 image needs
   the private vendor payload and is built only by `release.yml` (see [RELEASE.md](RELEASE.md)).
-  Neither CI job runs on an NPU.
+  Neither CI job runs on an NPU. The XDNA1 job is a release dry run: it builds
+  `linux/amd64` once, exercises the default non-root image with no device/network/source
+  mount, runs one real CPU-only compile of a tiny deterministic ONNX graph, checks the
+  streams, and uploads sanitised manifest/SBOM/inventory records (`image_digest: null`,
+  `published: false`); see [RELEASE.md](RELEASE.md#xdna1-appliance-release-dry-run-open-07).
+  The rehearsal uses `0.0.0-rc.0` and does not publish, tag, attest or qualify hardware.
 
 ## How it differs from XDNA2
 

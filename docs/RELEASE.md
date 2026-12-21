@@ -17,6 +17,51 @@ dry-run is the pre-tag check); there is no PR-time XDNA2 image build.
 Publishing an XDNA1 image is not part of this process and would need a
 separate distribution-scope review.
 
+## XDNA1 appliance release dry run (OPEN-07)
+
+The `xdna1-image` job in `build.yml` runs `tools/xdna1/release_dry_run.py`
+on the hosted `ubuntu-24.04` runner for every PR and push to `main`, with
+no secrets, registry permissions or publication. It builds
+`linux/amd64` once, verifies the exact local image by ID, and checks that
+both Ubuntu 26.04 stages are pinned by verified digest, the builder
+dependencies are hash-pinned (`packaging/xdna1/requirements-build.txt`),
+and the existing hash-pinned serve and compile environments are unchanged.
+The rehearsal version is `0.0.0-rc.0`; the full checked-out revision is
+baked into `/opt/fxdna/build-identity.json` and the OCI source, revision,
+version and created labels. A PR test merge revision is recorded
+separately from the PR branch head (`checkout_kind`, `source_sha`,
+`branch_head_sha`, `pr_head_sha`, `pr_test_merge_sha`).
+
+The job uses the image's default `10001:10001` user with no device, no
+network, no mounted source tree and disposable writable scratch. It checks
+`--help`, passive `doctor`, the unavailable `health --ready` response
+without a daemon, the executable worker and root-owned packaged library,
+worker imports, the isolated compile environment without ORT, and
+`compile_model --identity`. It then generates a tiny deterministic
+supported ONNX graph in scratch, runs one real CPU-only compile for target
+`npu`, checks every segment with `tools/xdna1/check_stream.py`, and reads
+back the new `.rai` to verify target, source hash and segment set.
+
+The uploaded `xdna1-dry-run-records` artifact contains the release
+manifest, CycloneDX 1.5 SBOM (OS packages and both Python environments,
+validated with `tools/validate_sbom.py`), apt/Python inventories,
+requirements reconciliation, XDNA1 component map, applicable notices,
+checksums, and sanity/compile summaries. The manifest records
+`local_image_id`, `image_digest: null` and `published: false`. Models,
+compiled artifacts, images and raw work directories are never uploaded.
+Negative tests in the job prove mismatched identity and missing required
+components fail the gate.
+
+Supported scope: hardware-free image build, identity, SBOM and CPU-only
+compile rehearsal. Not covered: NPU runtime or inference, hardware
+qualification, model sweeps, registry publication, tags, releases,
+attestations, or byte reproducibility (apt packages float within the
+pinned base digest and the build timestamp is recorded). Remaining
+approval steps: review the records, SBOM and component map; complete
+distribution/licence review for Ubuntu packages and Python wheels;
+approve any future XDNA1 publication path; and qualify the actual
+candidate by image digest on XDNA1 hardware in a separate approved step.
+
 The audited vendor payload is not in the repo and never enters CI
 artifacts: it ships as a content-pinned tarball in a PRIVATE Backblaze
 B2 bucket (`packaging/vendor-bundle.json` records bucket, bundle name

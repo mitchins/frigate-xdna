@@ -80,6 +80,7 @@ jobs:
         run: |
           python3 -m json.tool packaging/vendor-files.manifest.json > /dev/null
           python3 -m json.tool packaging/legal/component-map.json > /dev/null
+          python3 -m json.tool packaging/xdna1/component-map.json > /dev/null
           python3 tools/build_vendor_manifest.py --help > /dev/null
           python3 packaging/verify_payload.py --help > /dev/null
           # Native guard must refuse to configure without the vendored XRT
@@ -139,9 +140,22 @@ jobs:
     name: XDNA1 appliance image build (no push)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      EVENT_NAME: ${{ github.event_name }}
+      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build packaging/xdna1/Dockerfile
-        run: docker build -f packaging/xdna1/Dockerfile -t xdna-appliance:ci .
+      - name: XDNA1 appliance release dry run (no publish)
+        run: python3 tools/xdna1/release_dry_run.py
+      - name: Upload XDNA1 dry-run records
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: xdna1-dry-run-records
+          path: release-out/
+          if-no-files-found: error
+          retention-days: 7

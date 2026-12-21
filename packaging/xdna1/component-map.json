@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "image": "packaging/xdna1/Dockerfile",
+  "components": [
+    {
+      "name": "frigate-xdna",
+      "licence": "MIT",
+      "scope": "project source and installed Python package",
+      "notice": "/opt/fxdna/legal/THIRD_PARTY_NOTICES.md",
+      "notes": "The project MIT licence covers original project code only."
+    },
+    {
+      "name": "mlir-aie-derived kernel sources",
+      "licence": "Apache-2.0 WITH LLVM-exception",
+      "files": [
+        "src/frigate_xdna/backends/xdna1/kernels/unified_gen.py",
+        "src/frigate_xdna/backends/xdna1/kernels/aie/mm_bias_silu_bf16.cc",
+        "src/frigate_xdna/backends/xdna1/kernels/aie/mm_dx_bf16.cc"
+      ],
+      "notice": "/opt/fxdna/legal/licenses/Apache-2.0-with-LLVM-exception.txt"
+    },
+    {
+      "name": "mlir_aie",
+      "licence": "Apache-2.0 WITH LLVM-exception",
+      "pin_file": "packaging/xdna1/requirements-compile.txt",
+      "notice": "/opt/fxdna/legal/licenses/Apache-2.0-with-LLVM-exception.txt"
+    },
+    {
+      "name": "llvm-aie",
+      "licence": "Apache-2.0 WITH LLVM-exception",
+      "pin_file": "packaging/xdna1/requirements-compile.txt",
+      "notice": "/opt/fxdna/legal/licenses/Apache-2.0-with-LLVM-exception.txt"
+    },
+    {
+      "name": "Ubuntu 26.04 base and distribution XRT packages",
+      "licence": "per-package Ubuntu archive terms (not individually mapped here)",
+      "inventory": "apt-packages.txt"
+    },
+    {
+      "name": "Python serve and compile environments",
+      "licence": "per-wheel metadata (not individually mapped here)",
+      "inventories": [
+        "python-serve-packages.json",
+        "python-compile-packages.json"
+      ],
+      "pin_files": [
+        "packaging/xdna1/requirements-serve.txt",
+        "packaging/xdna1/requirements-compile.txt"
+      ]
+    }
+  ],
+  "applicable_notices": [
+    {
+      "repo": "THIRD_PARTY_NOTICES.md",
+      "image": "/opt/fxdna/legal/THIRD_PARTY_NOTICES.md"
+    },
+    {
+      "repo": "licenses/Apache-2.0-with-LLVM-exception.txt",
+      "image": "/opt/fxdna/legal/licenses/Apache-2.0-with-LLVM-exception.txt"
+    }
+  ],
+  "distribution_review_gaps": [
+    "XDNA1 image publication is not authorised; this dry run records only local rehearsal evidence.",
+    "Ubuntu package and Python wheel licence texts are not individually copied or mapped; distribution review is required before any external publication.",
+    "No XDNA1 hardware qualification by image digest has been performed in this dry run; a separate approved hardware step is required.",
+    "Apt package versions are resolved at build time from the pinned Ubuntu base digest; image bytes are not claimed byte-reproducible.",
+    "XRT distribution packages are taken from Ubuntu; no AMD proprietary vendor payload is included in this image."
+  ]
+}

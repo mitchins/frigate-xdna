@@ -7,7 +7,12 @@
 #   -v <data>:/data -v <models>:/models:ro xdna-appliance
 # Build from the repository root:
 #   podman build -f packaging/xdna1/Dockerfile -t xdna-appliance .
-FROM docker.io/library/ubuntu:26.04 AS build
+#
+# Base image pinned by verified digest (2026-12-21): docker.io/library/ubuntu
+# 26.04 OCI index sha256:a8417def...; linux/amd64 manifest
+# sha256:59ece4bf... Digest-only: no floating tag.
+ARG UBUNTU_DIGEST=sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+FROM docker.io/library/ubuntu@${UBUNTU_DIGEST} AS build
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       gcc libc6-dev make python3 python3-venv python3-pip \
@@ -15,8 +20,13 @@ RUN apt-get update \
 WORKDIR /build
 COPY pyproject.toml README.md Makefile ./
 COPY src src
-RUN python3 -m venv /build/venv && /build/venv/bin/pip install --no-cache-dir numpy build setuptools wheel
+COPY packaging/xdna1/requirements-build.txt /tmp/requirements-build.txt
+RUN python3 -m venv /build/venv \
+ && /build/venv/bin/pip install --no-cache-dir --require-hashes \
+      -r /tmp/requirements-build.txt \
+ && rm -f /tmp/requirements-build.txt
 RUN make build-hostpass PY=/build/venv/bin/python \
+ && gcc --version | head -n 1 > /build/gcc-version.txt \
  && /build/venv/bin/python -m build --wheel --no-isolation --outdir /wheels . \
  && cp src/frigate_xdna/backends/xdna1/libhostpass.so /wheels/libhostpass.so.prebuilt
 # The build fails unless the wheel carries everything the worker needs (the
@@ -42,7 +52,7 @@ assert mode & 0o111, f"launcher not executable: {oct(mode)}"
 print("wheel ok:", whl[0], oct(mode))
 PY
 
-FROM docker.io/library/ubuntu:26.04
+FROM docker.io/library/ubuntu@${UBUNTU_DIGEST}
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       libxrt-npu2 libxrt-utils-npu python3-xrt python3 python3-venv python3-pip \
@@ -93,7 +103,22 @@ RUN /opt/fxdna/compile-venv/bin/python -c "import aie, onnx, frigate_xdna.backen
 # vendor image (packaging/Dockerfile).
 COPY THIRD_PARTY_NOTICES.md /opt/fxdna/legal/THIRD_PARTY_NOTICES.md
 COPY licenses /opt/fxdna/legal/licenses
-RUN useradd -u 10001 -m -d /home/fxdna -s /usr/sbin/nologin fxdna \
+COPY packaging/xdna1/component-map.json /opt/fxdna/legal/xdna1-component-map.json
+COPY --from=build /build/gcc-version.txt /opt/fxdna/gcc-version.txt
+# Build identity (existing schema): release workflow/dry-run passes the exact
+# version and checked-out revision; local builds keep explicit dev defaults.
+ARG FXDNA_VERSION=0.1.0.dev0
+ARG FXDNA_REVISION=unknown
+ARG FXDNA_CREATED=unknown
+LABEL org.opencontainers.image.source="https://github.com/mitchins/frigate-xdna" \
+      org.opencontainers.image.revision="${FXDNA_REVISION}" \
+      org.opencontainers.image.version="${FXDNA_VERSION}" \
+      org.opencontainers.image.created="${FXDNA_CREATED}" \
+      org.opencontainers.image.licenses="MIT for project source; Apache-2.0 WITH LLVM-exception components, see /opt/fxdna/legal"
+RUN printf '{"schema_version": 1, "version": "%s", "revision": "%s"}\n' \
+      "$FXDNA_VERSION" "$FXDNA_REVISION" > /opt/fxdna/build-identity.json \
+ && chmod 644 /opt/fxdna/build-identity.json \
+ && useradd -u 10001 -m -d /home/fxdna -s /usr/sbin/nologin fxdna \
  && mkdir -p /data /models && chown 10001:10001 /data
 ENV FXDNA_BACKEND=xdna1 FXDNA_XDNA1_PYTHON=/opt/fxdna/compile-venv/bin/python \
     FXDNA_DATA_DIR=/data FXDNA_MODEL_DIR=/models FXDNA_ENDPOINT=tcp://0.0.0.0:5555 \
