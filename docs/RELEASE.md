@@ -74,8 +74,12 @@ requires `publish: true` and the repository variable
 `XDNA1_CANDIDATE_PUBLISH_ENABLED` set to `true`, plus the explicit
 `approval` input token `I_APPROVE_XDNA1_CANDIDATE`. The guard also verifies
 that the requested `source_sha` is the current `main` commit and that its
-CI check-runs and SonarCloud main gate/analysis are green for that exact
-revision.
+source CI check-runs (excluding candidate-workflow jobs from this and
+previous attempts) and SonarCloud main gate/analysis are green for that exact
+revision. All candidate dispatches share one fixed concurrency group
+(`xdna1-candidate-publish`, `cancel-in-progress: false`) so whitespace variants
+of the same version cannot run concurrently; running/approval-waiting runs are
+not cancelled.
 
 The approved `publish` job runs under the protected `xdna1-candidate`
 GitHub environment (the maintainer configures required reviewers there;
@@ -107,7 +111,9 @@ only as `rehearsal_registry_digest`/`rehearsal_pull_reference`.
 
 Distribution evidence: `packaging/xdna1/component-map.json` maps static
 components/notices; `packaging/xdna1/distribution-review.json` records the
-reviewed inventory fingerprints and notice hashes; the generated
+reviewed inventory and package-evidence fingerprints (installed copyright
+hashes/source package references, wheel metadata and licence-file hashes,
+project/bundled evidence) and notice hashes; the generated
 `distribution-evidence.json` reconciles actual image inventories with the
 SBOM and maps Ubuntu/XRT packages, both Python environments, bundled
 libraries and allowed upstream fixtures, and project/derived kernels to

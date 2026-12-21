@@ -35,7 +35,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: xdna1-candidate-${{ inputs.version }}
+  # Serialize every candidate dispatch regardless of raw input whitespace so
+  # two runs cannot race the same RC tag. Running/approval-waiting runs are not
+  # cancelled; later dispatches queue (GitHub allows one pending run per group).
+  group: xdna1-candidate-publish
   cancel-in-progress: false
 
 jobs:

@@ -1,4 +1,22 @@
 {
+  "evidence_fingerprints": {
+    "project_bundled": {
+      "count": null,
+      "sha256": "02e23e163394db02731b8dd20db12604e0a56da593a939634e4c03fb9accc89c"
+    },
+    "python_compile": {
+      "count": 11,
+      "sha256": "b386d8cb983b2d2ee0763693824688a19f0b6cdb6d3ce43183282b3917451ac6"
+    },
+    "python_serve": {
+      "count": 17,
+      "sha256": "224d35d16ac080db449e9bbc37bf8b67bb55791821a70d140f169ed6b83441a4"
+    },
+    "ubuntu_packages": {
+      "count": 123,
+      "sha256": "c69a780b4b82c5893282204ff753e13eb0c1e8df17e6be1c074b21b508250dc4"
+    }
+  },
   "inventory_fingerprints": {
     "apt_packages": {
       "count": 123,
@@ -16,7 +34,8 @@
   "review_notes": [
     "Engineering evidence pass only; not legal advice and not redistribution approval.",
     "Update this baseline only after reviewing a new distribution-evidence.json and its inventory/notice diff.",
-    "Release dispatch still requires protected xdna1-candidate environment approval and XDNA1_CANDIDATE_PUBLISH_ENABLED=true."
+    "Release dispatch still requires protected xdna1-candidate environment approval and XDNA1_CANDIDATE_PUBLISH_ENABLED=true.",
+    "evidence_fingerprints binds installed copyright metadata, wheel metadata/licence-file hashes, source package references and bundled/project evidence to this review."
   ],
   "review_status": "engineering_evidence_reviewed_pending_maintainer_candidate_approval",
   "reviewed_at": "2026-12-22",

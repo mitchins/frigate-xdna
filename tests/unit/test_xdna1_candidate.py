@@ -4,6 +4,7 @@ import sys
 import unittest
 from pathlib import Path
 from subprocess import CompletedProcess
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools" / "xdna1"))
@@ -52,10 +53,10 @@ class TestVersionAndRequest(unittest.TestCase):
             {"version": "0.0.0-rc.0"},
             {"version": "0.1.0"},
         ]
-        for patch in cases:
-            with self.subTest(patch=patch):
+        for change in cases:
+            with self.subTest(change=change):
                 kwargs = dict(base)
-                kwargs.update(patch)
+                kwargs.update(change)
                 with self.assertRaises(candidate.CandidateError):
                     candidate.validate_candidate_request(**kwargs)
 
@@ -67,6 +68,11 @@ class TestGates(unittest.TestCase):
             {"name": name, "status": "completed", "conclusion": "success"}
             for name in candidate.REQUIRED_CHECKS
         ]
+        checks = list(checks) + [{
+            "name": "Validate candidate inputs, CI and Sonar (read-only)",
+            "status": "in_progress",
+            "conclusion": None,
+        }]
         if failing_check:
             checks = [
                 {"name": failing_check, "status": "completed",
@@ -169,6 +175,66 @@ class TestRegistriesAndDigests(unittest.TestCase):
                 "sha256:" + "0" * 64, DIGEST
             )
         self.assertIsNone(candidate._verify_digest_matches(DIGEST, DIGEST))
+
+
+    def test_workflow_concurrency_is_global_and_fails_closed(self):
+        text = (REPO / ".github/workflows/xdna1-candidate.yml").read_text()
+        body = "\n".join(
+            line for line in text.splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        self.assertIn("group: xdna1-candidate-publish", body)
+        self.assertNotIn("group: xdna1-candidate-${{ inputs.version }}", body)
+        self.assertIn("cancel-in-progress: false", body)
+
+
+class TestRehearsalProbes(unittest.TestCase):
+    def test_approval_probes_use_valid_candidate_version(self):
+        labels = {
+            candidate.dry.LABEL_SOURCE: candidate.dry.SOURCE_URL,
+            candidate.dry.LABEL_REVISION: SHA,
+            candidate.dry.LABEL_VERSION: "0.0.0-rc.0",
+            candidate.dry.LABEL_CREATED: "2026-12-21T00:00:00Z",
+            candidate.dry.LABEL_LICENSES: "MIT and Apache-2.0",
+        }
+        baked = {
+            "schema_version": 1, "version": "0.0.0-rc.0", "revision": SHA,
+        }
+        manifest = {
+            "version": "0.0.0-rc.0", "source_sha": SHA,
+            "built_at": "2026-12-21T00:00:00Z",
+            "image_digest": None, "published": False,
+        }
+        result = {
+            "manifest": manifest,
+            "sanity": {
+                "identity": {
+                    "labels": labels,
+                    "baked": baked,
+                    "fxdna_version_output": (
+                        f"fxdna 0.0.0-rc.0 revision={SHA} "
+                        "channel=release-candidate"
+                    ),
+                }
+            },
+            "rehearsal_receipt": {"rehearsal_registry_digest": DIGEST},
+        }
+        components = {
+            name: True for name in candidate.dry.REQUIRED_COMPONENTS
+        }
+        with patch.object(
+            candidate, "check_registry_tag_unused",
+            side_effect=candidate.CandidateError("tag exists"),
+        ):
+            tests = candidate._rehearsal_negative_tests(
+                "127.0.0.1:5000/mitchins/frigate-xdna-xdna1",
+                "0.0.0-rc.0", result, {"components": components},
+            )
+        reasons = {item["name"]: item["reason"] for item in tests}
+        self.assertIn("approval", reasons["unapproved_publication"])
+        self.assertIn(
+            "disabled by default", reasons["publish_disabled_default"]
+        )
 
 
 class TestWorkflowShape(unittest.TestCase):

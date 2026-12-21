@@ -234,8 +234,8 @@ Python wheels under their respective package licences. It does not contain the A
 vendor payload used by the XDNA2 image.
 
 `packaging/xdna1/component-map.json` is the static component map/notice inventory.
-`packaging/xdna1/distribution-review.json` records the reviewed inventory fingerprints and
-notice hashes. Each build generates `distribution-evidence.json`, which reconciles the
+`packaging/xdna1/distribution-review.json` records the reviewed inventory/package-evidence
+fingerprints and notice hashes. Each build generates `distribution-evidence.json`, which reconciles the
 finished image's actual OS and both Python-environment inventories against the SBOM, maps
 each component version to installed licence evidence (Ubuntu copyright text hashes, wheel
 metadata/licence-file hashes, project/derived file hashes, bundled libraries and allowed
@@ -244,7 +244,8 @@ met, and lists unresolved items with evidence needed. A valid SBOM or this evide
 redistribution approval.
 
 Candidate publication stays blocked while there are unresolved distribution items or
-unreviewed package/evidence drift. The manual `xdna1-candidate.yml` workflow_dispatch path
+unreviewed package/evidence drift (including changed installed copyright text, wheel metadata,
+licence-file or source-reference fingerprints). The manual `xdna1-candidate.yml` workflow_dispatch path
 requires an unused `X.Y.Z-rc.N` version, the exact reviewed main SHA, green CI and SonarCloud,
 the approval token, the protected `xdna1-candidate` environment and the
 `XDNA1_CANDIDATE_PUBLISH_ENABLED=true` repository variable (disabled by default). It builds

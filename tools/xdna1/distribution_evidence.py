@@ -9,6 +9,7 @@ never treated as redistribution approval.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -138,6 +139,78 @@ def inventory_fingerprints(apt_packages: list[dict],
         "apt_packages": fingerprint_lines(canonical_apt_lines(apt_packages)),
         "python_serve": fingerprint_lines(canonical_python_lines(serve_inv)),
         "python_compile": fingerprint_lines(canonical_python_lines(compile_inv)),
+    }
+
+
+def _payload_fingerprint(payload) -> dict:
+    data = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    count = len(payload) if isinstance(payload, list) else None
+    return {"count": count, "sha256": sha256_bytes(data)}
+
+
+def _ubuntu_evidence_rows(packages: list[dict]) -> list[dict]:
+    rows = []
+    for rec in sorted(packages, key=lambda item: item["component"]):
+        evidence = rec["licence_evidence"]
+        rows.append({
+            "component": rec["component"],
+            "source_package": rec["source_package"],
+            "source_version": rec["source_version"],
+            "copyright_path": evidence.get("path"),
+            "copyright_sha256": evidence.get("sha256"),
+            "copyright_bytes": evidence.get("bytes"),
+            "license_hints": evidence.get("license_hints", []),
+            "mapped": rec["mapped"],
+            "source_provision_required": rec["source_provision"].get("required"),
+        })
+    return rows
+
+
+def _python_evidence_rows(packages: list[dict]) -> list[dict]:
+    rows = []
+    for rec in sorted(packages, key=lambda item: item["component"]):
+        evidence = rec["licence_evidence"]
+        rows.append({
+            "component": rec["component"],
+            "pin_status": rec["pin_status"],
+            "licence": rec["licence"],
+            "mapped": rec["mapped"],
+            "metadata_path": evidence.get("metadata_path"),
+            "metadata_sha256": evidence.get("metadata_sha256"),
+            "license_expression": evidence.get("license_expression"),
+            "license_field": evidence.get("license_field"),
+            "license_classifiers": evidence.get("license_classifiers", []),
+            "license_files": evidence.get("license_files", []),
+            "license_hints": evidence.get("license_hints", []),
+            "mapped_via": evidence.get("mapped_via"),
+            "parent_package": evidence.get("parent_package"),
+            "parent_metadata_sha256": evidence.get("parent_metadata_sha256"),
+            "parent_license_files": evidence.get("parent_license_files", []),
+            "notice_evidence": evidence.get("notice_evidence"),
+            "notices": rec.get("notices", []),
+            "source_provision": rec.get("source_provision", {}),
+        })
+    return rows
+
+
+def evidence_fingerprints(components: dict) -> dict:
+    project_bundle = {
+        "project": components["project"],
+        "derived_kernels": components["derived_kernels"],
+        "bundled_libraries": components["bundled_libraries"],
+        "bundled_fixtures": components["bundled_fixtures"],
+    }
+    return {
+        "ubuntu_packages": _payload_fingerprint(
+            _ubuntu_evidence_rows(components["ubuntu_packages"])
+        ),
+        "python_serve": _payload_fingerprint(
+            _python_evidence_rows(components["python_serve"])
+        ),
+        "python_compile": _payload_fingerprint(
+            _python_evidence_rows(components["python_compile"])
+        ),
+        "project_bundled": _payload_fingerprint(project_bundle),
     }
 
 
@@ -767,6 +840,11 @@ def _baseline_drift(report: dict, baseline: dict | None,
     for key, check in report["notice_checks"].items():
         if reviewed_notices.get(key) != check["sha256"]:
             drift.append(f"notice text drift: {key}")
+    expected_evidence = baseline.get("evidence_fingerprints", {})
+    actual_evidence = report.get("evidence_fingerprints", {})
+    for key in sorted(actual_evidence):
+        if expected_evidence.get(key) != actual_evidence.get(key):
+            drift.append(f"package evidence drift: {key}")
     return drift
 
 
@@ -900,6 +978,9 @@ def build_distribution_evidence(inputs: dict) -> dict:
             "distribution_review_gaps", []
         ),
     }
+    report["evidence_fingerprints"] = evidence_fingerprints(
+        report["components"]
+    )
     report["publication_gate"] = _evaluate_gate(
         report, inputs.get("review_baseline"), component_map_sha
     )

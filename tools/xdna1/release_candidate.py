@@ -48,6 +48,12 @@ REQUIRED_CHECKS = (
     "SonarQube",
 )
 ALLOWED_CHECK_CONCLUSIONS = frozenset({"success", "skipped", "neutral"})
+CANDIDATE_WORKFLOW_CHECKS = frozenset({
+    "Validate candidate inputs, CI and Sonar (read-only)",
+    "Build once, verify and push approved XDNA1 candidate",
+    "Pull candidate by digest and qualify (fresh runner)",
+})
+NON_REHEARSAL_PROBE_VERSION = "0.1.0-rc.1"
 MANIFEST_FILE = "release-manifest.json"
 RECEIPT_FILE = "registry-receipt.json"
 GUARD_FILE = "candidate-guard.json"
@@ -193,7 +199,10 @@ def _check_github_checks(source_sha: str, repo: str, token: str,
         "?per_page=100&filter=latest"
     )
     data = getter(url, token=token)
-    runs = data.get("check_runs", [])
+    runs = [
+        run for run in data.get("check_runs", [])
+        if run.get("name") not in CANDIDATE_WORKFLOW_CHECKS
+    ]
     by_name = {run.get("name"): run for run in runs}
     errors = []
     for name in REQUIRED_CHECKS:
@@ -764,7 +773,8 @@ def _rehearsal_negative_tests(registry: str, version: str,
         _expect_reject(
             "unapproved_publication",
             lambda: validate_candidate_request(
-                version=version, source_sha=manifest["source_sha"],
+                version=NON_REHEARSAL_PROBE_VERSION,
+                source_sha=manifest["source_sha"],
                 approval="", publish_requested="true",
                 publish_enabled="true", git_ref=MAIN_REF,
                 github_sha=manifest["source_sha"],
@@ -775,7 +785,8 @@ def _rehearsal_negative_tests(registry: str, version: str,
         _expect_reject(
             "publish_disabled_default",
             lambda: validate_candidate_request(
-                version=version, source_sha=manifest["source_sha"],
+                version=NON_REHEARSAL_PROBE_VERSION,
+                source_sha=manifest["source_sha"],
                 approval=APPROVAL_TOKEN, publish_requested="false",
                 publish_enabled="true", git_ref=MAIN_REF,
                 github_sha=manifest["source_sha"],

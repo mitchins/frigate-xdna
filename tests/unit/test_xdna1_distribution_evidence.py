@@ -291,6 +291,7 @@ class TestEvidenceReconciliation(unittest.TestCase):
                 key: check["sha256"]
                 for key, check in report["notice_checks"].items()
             },
+            "evidence_fingerprints": report["evidence_fingerprints"],
         }
         inputs["review_baseline"] = baseline
         accepted = de.build_distribution_evidence(inputs)
@@ -301,6 +302,46 @@ class TestEvidenceReconciliation(unittest.TestCase):
         drift_report = de.build_distribution_evidence(drifted)
         self.assertFalse(drift_report["publication_gate"]["available"])
         self.assertTrue(drift_report["publication_gate"]["drift"])
+
+    def test_gate_rejects_evidence_hash_or_source_ref_change(self):
+        inputs = base_inputs()
+        report = de.build_distribution_evidence(inputs)
+        baseline = {
+            "review_status": "engineering_evidence_reviewed",
+            "inventory_fingerprints": report["inventory_fingerprints"],
+            "reviewed_component_map_sha256": report["component_map_sha256"],
+            "reviewed_notice_sha256": {
+                key: check["sha256"]
+                for key, check in report["notice_checks"].items()
+            },
+            "evidence_fingerprints": report["evidence_fingerprints"],
+        }
+        inputs["review_baseline"] = baseline
+        self.assertTrue(
+            de.build_distribution_evidence(inputs)["publication_gate"]["available"]
+        )
+        cases = [
+            ("copyright", lambda i: i["apt_license"][0].__setitem__(
+                "sha256", "9" * 64)),
+            ("source", lambda i: i["apt_packages"][0].__setitem__(
+                "source_version", "9.9")),
+            ("metadata", lambda i: i["serve_evidence"]["packages"][0].__setitem__(
+                "metadata_sha256", "9" * 64)),
+            ("license_file", lambda i: i["serve_evidence"]["packages"][0][
+                "license_files"][0].__setitem__("sha256", "9" * 64)),
+        ]
+        for name, mutate in cases:
+            with self.subTest(name=name):
+                mutated = base_inputs()
+                mutate(mutated)
+                mutated["review_baseline"] = baseline
+                gate = de.build_distribution_evidence(mutated)[
+                    "publication_gate"
+                ]
+                self.assertFalse(gate["available"])
+                self.assertTrue(any(
+                    "package evidence drift" in item for item in gate["drift"]
+                ))
 
     def test_component_map_and_docs_correct_scope(self):
         component_map = json.loads(
@@ -324,6 +365,12 @@ class TestEvidenceReconciliation(unittest.TestCase):
         )
         self.assertEqual(baseline["schema_version"], 1)
         self.assertIn("inventory_fingerprints", baseline)
+        self.assertIn("evidence_fingerprints", baseline)
+        for key in (
+            "ubuntu_packages", "python_serve", "python_compile",
+            "project_bundled",
+        ):
+            self.assertIn(key, baseline["evidence_fingerprints"])
 
 
 if __name__ == "__main__":
