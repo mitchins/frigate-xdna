@@ -5,6 +5,8 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from subprocess import CompletedProcess
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "tools" / "xdna1" / "release_dry_run.py"
@@ -214,6 +216,40 @@ class TestIdentityAndComponents(unittest.TestCase):
             (path / "model.rai").write_bytes(b"x")
             with self.assertRaises(dry.DryRunError):
                 dry.ensure_records_only(path)
+
+
+class TestCompileContainer(unittest.TestCase):
+    def setUp(self):
+        self.cid = "d" * 64
+        self.mock_run = self.enterContext(patch.object(dry.subprocess, "run"))
+        self.started = CompletedProcess([], 0, self.cid + "\n", "")
+        self.removed = CompletedProcess([], 0, self.cid, "")
+        self.failed = CompletedProcess([], 1, "", "remove failed")
+        self.remove_cmd = ["docker", "rm", "-f", self.cid]
+
+    def _exercise(self, *, fail_compile=False):
+        with dry._compile_container("image") as container:
+            self.assertEqual(container, self.cid)
+            if fail_compile:
+                raise dry.DryRunError("compile failed")
+
+    def test_removal_failure_rejects_successful_work(self):
+        self.mock_run.side_effect = [self.started, self.failed]
+        with self.assertRaisesRegex(dry.DryRunError, "remove failed"):
+            self._exercise()
+        self.assertEqual(self.mock_run.call_args.args[0], self.remove_cmd)
+
+    def test_compile_failure_still_removes_owned_container(self):
+        self.mock_run.side_effect = [self.started, self.removed]
+        with self.assertRaisesRegex(dry.DryRunError, "compile failed"):
+            self._exercise(fail_compile=True)
+        self.assertEqual(self.mock_run.call_args.args[0], self.remove_cmd)
+
+    def test_double_failure_reports_both_errors(self):
+        self.mock_run.side_effect = [self.started, self.failed]
+        errors = "(?s)compile failed.*remove failed"
+        with self.assertRaisesRegex(dry.DryRunError, errors):
+            self._exercise(fail_compile=True)
 
 
 class TestComponentMap(unittest.TestCase):

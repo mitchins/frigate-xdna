@@ -19,6 +19,8 @@ import subprocess
 import sys
 import urllib.parse
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -1032,30 +1034,44 @@ def _verify_readback(fixture: dict, planned: dict, readback: dict,
         raise DryRunError("artifact segment count does not match compile plan")
 
 
-def compile_fixture(image_id: str) -> dict:
-    name = f"fxdna-xdna1-dry-run-{os.getpid()}"
-    docker(["rm", "-f", name], check=False)
-    docker([
-        "run", "-d", "--name", name, "--network", "none", "--read-only",
+@contextmanager
+def _compile_container(image_id: str) -> Iterator[str]:
+    """Own only the container started here. Its tmpfs must be gone before PASS."""
+    container_id = docker([
+        "run", "-d", "--network", "none", "--read-only",
         "--tmpfs", "/tmp:rw,mode=1777,size=2g",
         "--tmpfs", "/data:rw,mode=1777,size=1g",
         "--env", "PYTHONDONTWRITEBYTECODE=1",
         "--entrypoint", SH, image_id, "-c", "sleep 900",
-    ])
+    ]).stdout.strip()
+    try:
+        yield container_id
+    finally:
+        # main() prints only the last DryRunError. Keep the first failure too.
+        primary = sys.exception()
+        try:
+            docker(["rm", "-f", container_id])
+        except DryRunError as cleanup:
+            if primary is None:
+                raise
+            raise DryRunError(f"{primary}\nCleanup also failed: {cleanup}") from cleanup
+
+
+def compile_fixture(image_id: str) -> dict:
     scratch = SCRATCH_DIR
     compile_env = {"HOME": f"{scratch}/home", "TMPDIR": f"{scratch}/temp"}
-    try:
-        container_exec(name, [
+    with _compile_container(image_id) as container:
+        container_exec(container, [
             SH, "-c",
             f"mkdir -p {scratch}/home {scratch}/temp {scratch}/build",
         ])
         fixture_proc = container_exec(
-            name, [COMPILE_PYTHON, "-"],
+            container, [COMPILE_PYTHON, "-"],
             input_text=FIXTURE_PY, extra_env=compile_env,
         )
         fixture = json.loads(fixture_proc.stdout.strip().splitlines()[-1])
         compile_proc = container_exec(
-            name, [
+            container, [
                 COMPILE_PYTHON, "-m", COMPILE_MODULE,
                 f"{scratch}/model.onnx", f"{scratch}/build",
                 f"{scratch}/model.rai", "1", "npu",
@@ -1067,7 +1083,7 @@ def compile_fixture(image_id: str) -> dict:
             encoding="utf-8"
         )
         check_proc = container_exec(
-            name, [
+            container, [
                 SERVE_PYTHON, "-", f"{scratch}/build",
                 f"{scratch}/model.onnx",
             ],
@@ -1075,12 +1091,12 @@ def compile_fixture(image_id: str) -> dict:
         )
         check_lines, checked = _parse_stream_check(check_proc.stdout)
         readback_proc = container_exec(
-            name, [SERVE_PYTHON, "-"],
+            container, [SERVE_PYTHON, "-"],
             input_text=READBACK_PY, extra_env=compile_env,
         )
         readback = json.loads(readback_proc.stdout.strip().splitlines()[-1])
         _verify_readback(fixture, planned, readback, checked, check_lines)
-        return {
+        summary = {
             "schema_version": 1,
             "target": "npu",
             "fixture": fixture,
@@ -1107,10 +1123,9 @@ def compile_fixture(image_id: str) -> dict:
                 "output": check_lines,
                 "all_segments_clean": True,
             },
-            "ephemeral_scratch_removed": True,
         }
-    finally:
-        docker(["rm", "-f", name], check=False)
+    summary["ephemeral_scratch_removed"] = True
+    return summary
 
 
 def validate_identity(version: str, revision: str, created: str,
