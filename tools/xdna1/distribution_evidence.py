@@ -14,6 +14,18 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 BASELINE_REL = "packaging/xdna1/distribution-review.json"
+PROJECT_LICENSE_PATH = "/opt/fxdna/legal/LICENSE"
+THIRD_PARTY_NOTICES_PATH = "/opt/fxdna/legal/THIRD_PARTY_NOTICES.md"
+APACHE_LLVM_PATH = (
+    "/opt/fxdna/legal/licenses/Apache-2.0-with-LLVM-exception.txt"
+)
+COMPONENT_MAP_PATH = "/opt/fxdna/legal/xdna1-component-map.json"
+NOTICE_REPO_PATHS = {
+    PROJECT_LICENSE_PATH: "LICENSE",
+    THIRD_PARTY_NOTICES_PATH: "THIRD_PARTY_NOTICES.md",
+    APACHE_LLVM_PATH: "licenses/Apache-2.0-with-LLVM-exception.txt",
+    COMPONENT_MAP_PATH: "packaging/xdna1/component-map.json",
+}
 
 STRONG_COPYLEFT = frozenset(
     {"AGPL", "LGPL", "GPL", "MPL", "CDDL", "EPL"}
@@ -60,21 +72,17 @@ DERIVED_KERNELS = (
 )
 
 LEGAL_FILE_MAP = (
-    ("project_license", "LICENSE", "/opt/fxdna/legal/LICENSE"),
-    (
-        "third_party_notices",
-        "THIRD_PARTY_NOTICES.md",
-        "/opt/fxdna/legal/THIRD_PARTY_NOTICES.md",
-    ),
+    ("project_license", "LICENSE", PROJECT_LICENSE_PATH),
+    ("third_party_notices", "THIRD_PARTY_NOTICES.md", THIRD_PARTY_NOTICES_PATH),
     (
         "apache_llvm_exception",
         "licenses/Apache-2.0-with-LLVM-exception.txt",
-        "/opt/fxdna/legal/licenses/Apache-2.0-with-LLVM-exception.txt",
+        APACHE_LLVM_PATH,
     ),
     (
         "component_map",
         "packaging/xdna1/component-map.json",
-        "/opt/fxdna/legal/xdna1-component-map.json",
+        COMPONENT_MAP_PATH,
     ),
 )
 
@@ -250,9 +258,7 @@ def _project_records(inputs: dict, unresolved: list[dict]) -> dict:
         ),
         {},
     )
-    derived_notice = derived_entry.get(
-        "notice", "/opt/fxdna/legal/licenses/Apache-2.0-with-LLVM-exception.txt"
-    )
+    derived_notice = derived_entry.get("notice", APACHE_LLVM_PATH)
     project = {
         "component": "project:frigate-xdna",
         "name": "frigate-xdna",
@@ -262,12 +268,12 @@ def _project_records(inputs: dict, unresolved: list[dict]) -> dict:
         "licence_evidence": {
             "kind": "installed-project-license",
             "repo_path": "LICENSE",
-            "image_path": "/opt/fxdna/legal/LICENSE",
+            "image_path": PROJECT_LICENSE_PATH,
             "sha256": sha256_bytes((REPO / "LICENSE").read_bytes()),
         },
         "notices": [
-            "/opt/fxdna/legal/LICENSE",
-            "/opt/fxdna/legal/THIRD_PARTY_NOTICES.md",
+            PROJECT_LICENSE_PATH,
+            THIRD_PARTY_NOTICES_PATH,
         ],
         "source_provision": {
             "required": False,
@@ -340,6 +346,89 @@ def _installed_project_version(inputs: dict) -> str | None:
     return None
 
 
+def _make_ubuntu_record(pkg: dict, row: dict) -> tuple[dict, dict | None,
+                                                       list[dict],
+                                                       dict | None]:
+    name = pkg["name"]
+    version = pkg["version"]
+    arch = pkg["arch"]
+    comp_id = f"deb:{name}@{version}/{arch}"
+    copyright_path = row.get("path", f"/usr/share/doc/{name}/copyright")
+    copyright_sha = row.get("sha256")
+    hints = row.get("license_hints", [])
+    source_package = pkg.get("source_package") or name
+    source_version = pkg.get("source_version") or version
+    mapped = bool(copyright_sha)
+    strong = strong_copyleft(hints)
+    source_provision = {
+        "required": bool(strong),
+        "licence_hints": strong,
+        "requirement": (
+            "corresponding source availability/offer for copyleft terms"
+            if strong else "none identified from installed copyright hints"
+        ),
+        "how_met": (
+            f"Exact Ubuntu source package reference recorded: "
+            f"{source_package}={source_version}; source not embedded in "
+            "image; maintainer distribution approval must confirm source "
+            "availability/offer."
+            if strong else "not applicable"
+        ),
+    }
+    record = {
+        "component": comp_id,
+        "name": name,
+        "version": version,
+        "architecture": arch,
+        "source_package": source_package,
+        "source_version": source_version,
+        "group": (
+            "xrt" if name.startswith(("libxrt", "python3-xrt")) else "ubuntu"
+        ),
+        "licence_evidence": {
+            "kind": "installed-ubuntu-copyright",
+            "path": copyright_path,
+            "sha256": copyright_sha,
+            "bytes": row.get("bytes"),
+            "license_hints": hints,
+        },
+        "notices": [copyright_path] if mapped else [],
+        "mapped": mapped,
+        "source_provision": source_provision,
+    }
+    source_req = None
+    if strong:
+        source_req = {
+            "component": comp_id,
+            "name": name,
+            "version": version,
+            "source_package": source_package,
+            "source_version": source_version,
+            "licence_hints": strong,
+            "requirement": source_provision["requirement"],
+            "how_met": source_provision["how_met"],
+        }
+    problem = None
+    if not mapped:
+        problem = {
+            "component": comp_id,
+            "issue": "installed copyright/licence text missing",
+            "evidence_needed": (
+                f"{copyright_path} or equivalent licence evidence for "
+                f"{name}@{version}"
+            ),
+        }
+    libs = [{
+        "component": f"file:{lib.get('path')}",
+        "kind": "ubuntu-package-library",
+        "owner_component": comp_id,
+        "path": lib.get("path"),
+        "sha256": lib.get("sha256"),
+        "bytes": lib.get("bytes"),
+    } for lib in row.get("owned_library_files", [])]
+    return record, source_req, libs, problem
+
+
 def _map_ubuntu(inputs: dict) -> tuple[list[dict], list[dict], list[dict],
                                         list[dict]]:
     license_rows = {
@@ -353,83 +442,15 @@ def _map_ubuntu(inputs: dict) -> tuple[list[dict], list[dict], list[dict],
         inputs["apt_packages"],
         key=lambda item: (item["name"], item["version"], item["arch"]),
     ):
-        name = pkg["name"]
-        version = pkg["version"]
-        arch = pkg["arch"]
-        comp_id = f"deb:{name}@{version}/{arch}"
-        row = license_rows.get(name, {})
-        copyright_path = row.get("path", f"/usr/share/doc/{name}/copyright")
-        copyright_sha = row.get("sha256")
-        hints = row.get("license_hints", [])
-        source_package = pkg.get("source_package") or name
-        source_version = pkg.get("source_version") or version
-        mapped = bool(copyright_sha)
-        group = "xrt" if name.startswith(("libxrt", "python3-xrt")) else "ubuntu"
-        record = {
-            "component": comp_id,
-            "name": name,
-            "version": version,
-            "architecture": arch,
-            "source_package": source_package,
-            "source_version": source_version,
-            "group": group,
-            "licence_evidence": {
-                "kind": "installed-ubuntu-copyright",
-                "path": copyright_path,
-                "sha256": copyright_sha,
-                "bytes": row.get("bytes"),
-                "license_hints": hints,
-            },
-            "notices": [copyright_path] if mapped else [],
-            "mapped": mapped,
-        }
-        strong = strong_copyleft(hints)
-        record["source_provision"] = {
-            "required": bool(strong),
-            "licence_hints": strong,
-            "requirement": (
-                "corresponding source availability/offer for copyleft terms"
-                if strong else "none identified from installed copyright hints"
-            ),
-            "how_met": (
-                f"Exact Ubuntu source package reference recorded: "
-                f"{source_package}={source_version}; source not embedded in "
-                "image; maintainer distribution approval must confirm source "
-                "availability/offer."
-                if strong else "not applicable"
-            ),
-        }
-        if strong:
-            source_requirements.append({
-                "component": comp_id,
-                "name": name,
-                "version": version,
-                "source_package": source_package,
-                "source_version": source_version,
-                "licence_hints": strong,
-                "requirement": record["source_provision"]["requirement"],
-                "how_met": record["source_provision"]["how_met"],
-            })
-        if not mapped:
-            unresolved.append({
-                "component": comp_id,
-                "issue": "installed copyright/licence text missing",
-                "evidence_needed": (
-                    f"{copyright_path} or equivalent licence evidence for "
-                    f"{name}@{version}"
-                ),
-            })
-        for lib in row.get("owned_library_files", []):
-            entry = {
-                "component": f"file:{lib.get('path')}",
-                "kind": "ubuntu-package-library",
-                "owner_component": comp_id,
-                "path": lib.get("path"),
-                "sha256": lib.get("sha256"),
-                "bytes": lib.get("bytes"),
-            }
-            bundled_libraries.append(entry)
+        record, source_req, libs, problem = _make_ubuntu_record(
+            pkg, license_rows.get(pkg["name"], {})
+        )
         records.append(record)
+        bundled_libraries.extend(libs)
+        if source_req is not None:
+            source_requirements.append(source_req)
+        if problem is not None:
+            unresolved.append(problem)
     return records, source_requirements, bundled_libraries, unresolved
 
 
@@ -449,7 +470,7 @@ def _python_license_text(evidence: dict) -> str:
     return " ".join(part for part in parts if part)
 
 
-def _map_python(python_records: list[dict], env_records: list[dict],
+def _map_python(python_records: dict, env_records: dict,
                 unresolved: list[dict]) -> list[dict]:
     records = []
     for pkg in sorted(
@@ -482,12 +503,12 @@ def _project_python_record(comp_id: str, pkg: dict) -> dict:
         "licence_evidence": {
             "kind": "project-license",
             "repo_path": "LICENSE",
-            "image_path": "/opt/fxdna/legal/LICENSE",
+            "image_path": PROJECT_LICENSE_PATH,
             "sha256": sha256_bytes((REPO / "LICENSE").read_bytes()),
         },
         "notices": [
-            "/opt/fxdna/legal/LICENSE",
-            "/opt/fxdna/legal/THIRD_PARTY_NOTICES.md",
+            PROJECT_LICENSE_PATH,
+            THIRD_PARTY_NOTICES_PATH,
         ],
         "source_provision": {
             "required": False,
@@ -495,6 +516,51 @@ def _project_python_record(comp_id: str, pkg: dict) -> dict:
             "how_met": "Project LICENSE ships in /opt/fxdna/legal/LICENSE.",
         },
         "mapped": True,
+    }
+
+
+def _python_notice_evidence(path: str | None) -> dict | None:
+    if not path:
+        return None
+    repo_rel = NOTICE_REPO_PATHS.get(path)
+    if not repo_rel:
+        return None
+    return {
+        "path": path,
+        "repo_path": repo_rel,
+        "sha256": sha256_bytes((REPO / repo_rel).read_bytes()),
+    }
+
+
+def _python_override_evidence(override: dict | None, python_records: dict,
+                              has_direct: bool) -> tuple[dict | None, bool]:
+    if has_direct or not override:
+        return None, False
+    if override.get("bundled_in"):
+        parent = python_records.get(
+            normalize_name(override["bundled_in"]), {}
+        )
+        return parent, True
+    if override.get("notice") or override.get("licence"):
+        return None, True
+    return None, False
+
+
+def _python_source_provision(name: str, version: str, hints: list[str]) -> dict:
+    strong = strong_copyleft(hints)
+    return {
+        "required": bool(strong),
+        "licence_hints": strong,
+        "requirement": (
+            "corresponding source availability/offer for copyleft terms"
+            if strong else "none identified from installed wheel evidence"
+        ),
+        "how_met": (
+            f"Pinned wheel version recorded ({name}=={version}); upstream "
+            "source not embedded in image; maintainer distribution approval "
+            "must confirm corresponding source availability/offer."
+            if strong else "not applicable"
+        ),
     }
 
 
@@ -509,18 +575,20 @@ def _regular_python_record(comp_id: str, pkg: dict, evidence: dict,
     override = _python_override(env_records["component_map"], normalized)
     has_direct = bool(license_expression or license_field
                       or classifiers or license_files)
-    parent = None
-    if not has_direct and override and override.get("bundled_in"):
-        parent = python_records.get(
-            normalize_name(override["bundled_in"]), {}
-        )
-    mapped = has_direct or bool(override and override.get("bundled_in"))
-    raw_text = _python_license_text(evidence)
-    hints = license_hints(raw_text)
-    strong = strong_copyleft(hints)
+    parent, static_override = _python_override_evidence(
+        override, python_records, has_direct
+    )
+    mapped = has_direct or static_override
+    hints = license_hints(_python_license_text(evidence))
     notice_paths = [item["path"] for item in license_files if item.get("path")]
     if override and override.get("notice"):
         notice_paths.append(override["notice"])
+    mapped_via = "direct"
+    if not has_direct and static_override:
+        mapped_via = (
+            "bundled-parent-wheel" if (override or {}).get("bundled_in")
+            else "component-map-notice"
+        )
     record = {
         "component": comp_id,
         "name": pkg["name"],
@@ -543,31 +611,20 @@ def _regular_python_record(comp_id: str, pkg: dict, evidence: dict,
             "license_classifiers": classifiers,
             "license_files": license_files,
             "license_hints": hints,
-            "mapped_via": (
-                "bundled-parent-wheel"
-                if not has_direct and override else "direct"
-            ),
+            "mapped_via": mapped_via,
             "parent_package": (override or {}).get("bundled_in"),
             "parent_metadata_path": (parent or {}).get("metadata_path"),
             "parent_metadata_sha256": (parent or {}).get("metadata_sha256"),
             "parent_license_files": (parent or {}).get("license_files", []),
+            "notice_evidence": _python_notice_evidence(
+                (override or {}).get("notice")
+            ),
         },
         "notices": sorted(set(notice_paths)),
         "native_file_count": len(native_files),
-        "source_provision": {
-            "required": bool(strong),
-            "licence_hints": strong,
-            "requirement": (
-                "corresponding source availability/offer for copyleft terms"
-                if strong else "none identified from installed wheel evidence"
-            ),
-            "how_met": (
-                f"Pinned wheel version recorded ({pkg['name']}=={pkg['version']}); "
-                "upstream source not embedded in image; maintainer distribution "
-                "approval must confirm corresponding source availability/offer."
-                if strong else "not applicable"
-            ),
-        },
+        "source_provision": _python_source_provision(
+            pkg["name"], pkg["version"], hints
+        ),
         "mapped": mapped,
     }
     record["native_files"] = native_files
@@ -666,23 +723,26 @@ def _map_fixtures(inputs: dict, python_records: list[dict]) -> tuple[dict,
     }, unresolved
 
 
-def _evaluate_gate(report: dict, baseline: dict | None,
-                   component_map_sha: str) -> dict:
-    drift = []
+def _baseline_drift(report: dict, baseline: dict | None,
+                    component_map_sha: str) -> list[str]:
     if not baseline:
-        drift.append("missing reviewed inventory baseline")
-    else:
-        expected = baseline.get("inventory_fingerprints", {})
-        actual = report["inventory_fingerprints"]
-        for key in INVENTORY_KEYS:
-            if expected.get(key) != actual.get(key):
-                drift.append(f"inventory drift: {key}")
-        if baseline.get("reviewed_component_map_sha256") != component_map_sha:
-            drift.append("reviewed component map changed")
-        reviewed_notices = baseline.get("reviewed_notice_sha256", {})
-        for key, check in report["notice_checks"].items():
-            if reviewed_notices.get(key) != check["sha256"]:
-                drift.append(f"notice text drift: {key}")
+        return ["missing reviewed inventory baseline"]
+    drift = []
+    expected = baseline.get("inventory_fingerprints", {})
+    actual = report["inventory_fingerprints"]
+    for key in INVENTORY_KEYS:
+        if expected.get(key) != actual.get(key):
+            drift.append(f"inventory drift: {key}")
+    if baseline.get("reviewed_component_map_sha256") != component_map_sha:
+        drift.append("reviewed component map changed")
+    reviewed_notices = baseline.get("reviewed_notice_sha256", {})
+    for key, check in report["notice_checks"].items():
+        if reviewed_notices.get(key) != check["sha256"]:
+            drift.append(f"notice text drift: {key}")
+    return drift
+
+
+def _blocked_reasons(report: dict, drift: list[str]) -> list[str]:
     blocked = []
     if report["unresolved_items"]:
         blocked.append(
@@ -692,6 +752,13 @@ def _evaluate_gate(report: dict, baseline: dict | None,
         blocked.append("SBOM does not reconcile with actual inventories")
     if drift:
         blocked.append("unreviewed package/evidence drift")
+    return blocked
+
+
+def _evaluate_gate(report: dict, baseline: dict | None,
+                   component_map_sha: str) -> dict:
+    drift = _baseline_drift(report, baseline, component_map_sha)
+    blocked = _blocked_reasons(report, drift)
     return {
         "available": not blocked,
         "baseline_file": BASELINE_REL,

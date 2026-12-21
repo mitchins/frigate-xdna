@@ -247,6 +247,39 @@ class TestEvidenceReconciliation(unittest.TestCase):
         self.assertEqual(evidence["parent_package"], "mlir-aie")
         self.assertEqual(evidence["parent_metadata_sha256"], "1" * 64)
 
+    def test_component_map_notice_maps_wheel_without_installed_license(self):
+        inputs = base_inputs()
+        inputs["compile_inv"]["packages"].append(
+            {"name": "llvm-aie", "version": "22.0.0.2026120415+f09f544d"}
+        )
+        inputs["compile_evidence"]["packages"].append({
+            "name": "llvm-aie", "version": "22.0.0.2026120415+f09f544d",
+            "metadata_path": "/meta/llvm", "metadata_sha256": "6" * 64,
+            "license_expression": None, "license_field": None,
+            "license_classifiers": [], "license_files": [],
+            "native_files": [],
+        })
+        inputs["sbom"]["components"].append({
+            "bom-ref": "pypi:compile:llvm-aie@22.0.0.2026120415+f09f544d"
+        })
+        report = de.build_distribution_evidence(inputs)
+        records = {
+            item["name"]: item for item in report["components"]["python_compile"]
+        }
+        record = records["llvm-aie"]
+        self.assertTrue(record["mapped"])
+        self.assertEqual(
+            record["licence_evidence"]["mapped_via"], "component-map-notice"
+        )
+        self.assertEqual(
+            record["licence_evidence"]["metadata_sha256"], "6" * 64
+        )
+        self.assertEqual(
+            record["licence_evidence"]["notice_evidence"]["sha256"],
+            report["notice_checks"]["apache_llvm_exception"]["sha256"],
+        )
+        self.assertEqual(report["unresolved_items"], [])
+
     def test_gate_accepts_matching_baseline_and_rejects_drift(self):
         inputs = base_inputs()
         report = de.build_distribution_evidence(inputs)

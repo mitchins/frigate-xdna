@@ -34,6 +34,7 @@ ENVIRONMENT_NAME = "xdna1-candidate"
 SONAR_PROJECT = "mitchins_frigate-xdna"
 GITHUB_API = "https://api.github.com"
 SONAR_API = "https://sonarcloud.io"
+MAIN_REF = "refs/heads/main"
 REHEARSAL_REGISTRY_RE = re.compile(
     r"^(?:127\.0\.0\.1|localhost):\d{1,5}/mitchins/frigate-xdna-xdna1$"
 )
@@ -141,9 +142,9 @@ def validate_candidate_request(*, version: str, source_sha: str,
         )
     if approval != APPROVAL_TOKEN:
         raise CandidateError("missing or invalid maintainer approval token")
-    if git_ref != "refs/heads/main":
+    if git_ref != MAIN_REF:
         raise CandidateError(
-            f"candidate dispatch must run on refs/heads/main, got {git_ref!r}"
+            f"candidate dispatch must run on {MAIN_REF}, got {git_ref!r}"
         )
     if github_sha != source_sha:
         raise CandidateError(
@@ -862,7 +863,7 @@ def run_rehearsal() -> dict:
         "local_image_id": image_id,
     }
     _rehearsal_clean_local_image(image_id, local_tag, registry_tag)
-    pulled_id, pulled_ref = _verify_pull_reference(
+    pulled_id, _ = _verify_pull_reference(
         registry, digest, image_id
     )
     component_map = json.loads(dry.COMPONENT_MAP.read_text(encoding="utf-8"))

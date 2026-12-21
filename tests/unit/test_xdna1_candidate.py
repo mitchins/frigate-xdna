@@ -102,10 +102,11 @@ class TestGates(unittest.TestCase):
                         SHA, "mitchins/frigate-xdna", "gh-token",
                         "sonar-token", getter,
                     )
+        missing_token_getter = self._getter()
         with self.assertRaises(candidate.CandidateError):
             candidate.check_source_gates(
                 SHA, "mitchins/frigate-xdna", "", "sonar-token",
-                self._getter(),
+                missing_token_getter,
             )
 
     def test_git_tag_unused_rejects_existing_exact_tag(self):
@@ -126,10 +127,12 @@ class TestGates(unittest.TestCase):
             [], 1, "", "no such manifest: manifest unknown"
         )
         denied = CompletedProcess([], 1, "", "unauthorized")
+        exists_runner = runner(exists)
+        denied_runner = runner(denied)
         with self.assertRaises(candidate.CandidateError):
             candidate.check_registry_tag_unused(
                 candidate.CANDIDATE_REGISTRY, "0.1.0-rc.1",
-                docker_runner=runner(exists),
+                docker_runner=exists_runner,
             )
         candidate.check_registry_tag_unused(
             candidate.CANDIDATE_REGISTRY, "0.1.0-rc.1",
@@ -138,7 +141,7 @@ class TestGates(unittest.TestCase):
         with self.assertRaises(candidate.CandidateError):
             candidate.check_registry_tag_unused(
                 candidate.CANDIDATE_REGISTRY, "0.1.0-rc.1",
-                docker_runner=runner(denied),
+                docker_runner=denied_runner,
             )
 
 

@@ -1554,6 +1554,36 @@ def ensure_records_only(out_dir: Path) -> None:
         raise DryRunError(f"forbidden model/artifact in records: {forbidden}")
 
 
+def _image_runtime_facts(inspect: dict, component_data: dict) -> dict:
+    config = inspect.get("Config") or {}
+    labels = config.get("Labels") or {}
+    env_names = check_image_env(config.get("Env") or [])
+    default_user = config.get("User") or ""
+    if default_user != "10001:10001":
+        raise DryRunError(f"image default user is {default_user!r}")
+    validate_required_components(component_data["components"])
+    if component_data["uid"] != 10001 or component_data["gid"] != 10001:
+        raise DryRunError(
+            f"default runtime uid/gid is {component_data['uid']}:"
+            f"{component_data['gid']}"
+        )
+    library = component_data["library"]
+    if library["uid"] != 0 or library["gid"] != 0:
+        raise DryRunError(f"packaged library is not root-owned: {library}")
+    if int(library["mode"], 8) & 0o022:
+        raise DryRunError(f"packaged library is group/world writable: {library}")
+    launcher = component_data["launcher"]
+    if int(launcher["mode"], 8) & 0o111 == 0:
+        raise DryRunError(f"worker launcher is not executable: {launcher}")
+    return {
+        "labels": labels,
+        "env_names": env_names,
+        "default_user": default_user,
+        "library": library,
+        "launcher": launcher,
+    }
+
+
 def run_image_checks(*, version: str, image_id: str, inspect: dict,
                      meta: dict, out_dir: Path, release_kind: str,
                      image_ref: str, image_digest: str | None,
@@ -1571,31 +1601,16 @@ def run_image_checks(*, version: str, image_id: str, inspect: dict,
     component_map = json.loads(COMPONENT_MAP.read_text(encoding="utf-8"))
     component_map_bytes = COMPONENT_MAP.read_bytes()
     component_map_sha = sha256_bytes(component_map_bytes)
-    config = inspect.get("Config") or {}
-    labels = config.get("Labels") or {}
-    env_names = check_image_env(config.get("Env") or [])
-    default_user = config.get("User") or ""
-    if default_user != "10001:10001":
-        raise DryRunError(f"image default user is {default_user!r}")
-
     baked = read_baked_identity(image_id)
     version_output = get_version_output(image_id)
     cli = check_help_doctor_health(image_id)
     component_data = inspect_components(image_id)
-    validate_required_components(component_data["components"])
-    if component_data["uid"] != 10001 or component_data["gid"] != 10001:
-        raise DryRunError(
-            f"default runtime uid/gid is {component_data['uid']}:"
-            f"{component_data['gid']}"
-        )
-    library = component_data["library"]
-    if library["uid"] != 0 or library["gid"] != 0:
-        raise DryRunError(f"packaged library is not root-owned: {library}")
-    if int(library["mode"], 8) & 0o022:
-        raise DryRunError(f"packaged library is group/world writable: {library}")
-    launcher = component_data["launcher"]
-    if int(launcher["mode"], 8) & 0o111 == 0:
-        raise DryRunError(f"worker launcher is not executable: {launcher}")
+    facts = _image_runtime_facts(inspect, component_data)
+    labels = facts["labels"]
+    env_names = facts["env_names"]
+    default_user = facts["default_user"]
+    library = facts["library"]
+    launcher = facts["launcher"]
     compile_env = check_compile_environment(image_id)
     compiler_identity = get_compiler_identity(image_id)
     hygiene = check_hygiene(image_id)
