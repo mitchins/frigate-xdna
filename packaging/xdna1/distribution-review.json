@@ -1,0 +1,37 @@
+{
+  "inventory_fingerprints": {
+    "apt_packages": {
+      "count": 123,
+      "sha256": "498656d8a4e11eb5d43479c5dd81ca7ced1ceaa8ca8e0074d104acbbe69bd275"
+    },
+    "python_compile": {
+      "count": 11,
+      "sha256": "029d16bb7a3f4c2231a38618ae9cc4e40e31bb040e79e9213a5ec3bd0ace5b0a"
+    },
+    "python_serve": {
+      "count": 17,
+      "sha256": "97dd7fe5a94605a921651e20da1dd2818ce32916430698f9b6f457ce00731f3e"
+    }
+  },
+  "review_notes": [
+    "Engineering evidence pass only; not legal advice and not redistribution approval.",
+    "Update this baseline only after reviewing a new distribution-evidence.json and its inventory/notice diff.",
+    "Release dispatch still requires protected xdna1-candidate environment approval and XDNA1_CANDIDATE_PUBLISH_ENABLED=true."
+  ],
+  "review_status": "engineering_evidence_reviewed_pending_maintainer_candidate_approval",
+  "reviewed_at": "2026-12-22",
+  "reviewed_component_map_sha256": "87e20c9ab4826c5a870e95d165aa1d84a40bc29c9b7e376cccb305cd59b52a33",
+  "reviewed_notice_sha256": {
+    "apache_llvm_exception": "a12f12d8de982f1a526f96b46d03abd5cf3a3fe2d0935a847f0aeb11fe980e85",
+    "component_map": "87e20c9ab4826c5a870e95d165aa1d84a40bc29c9b7e376cccb305cd59b52a33",
+    "project_license": "4696874b75bd5bf8eb83df2a6477bce7078cffee475ea65951b25a73b44137ea",
+    "third_party_notices": "3413fd3380d06b1c112d2f7175e64690f071ae69a29b088f4cbc43c9fc3e9585"
+  },
+  "reviewer": "OPEN-08 engineering evidence reconciliation",
+  "schema_version": 1,
+  "source_provision_plan": {
+    "project_and_derived": "MIT LICENSE, Apache-2.0 WITH LLVM-exception text and THIRD_PARTY_NOTICES.md ship under /opt/fxdna/legal; derived kernel sources and hostpass.c ship in the installed wheel and repository.",
+    "python_wheels": "Installed wheel metadata and licence files are hashed per version; pinned requirements remain hash-pinned; any copyleft hints are listed with source references for distribution review.",
+    "ubuntu_archive": "Exact source package and source version are recorded for every installed deb in distribution-evidence.json; source is not embedded in the image; maintainer distribution approval must confirm source availability/offer where copyleft hints are present."
+  }
+}

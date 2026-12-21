@@ -1,8 +1,9 @@
 # AMD XDNA1 NPU
 
 Ryzen AI 7040 / 8040 (XDNA1 / `RyzenAI-npu1`, Phoenix and Hawk Point, PCI `1022:1502`).
-Tested on one Ryzen 9 7940HS with stock Frigate 0.18.3. The image is a local build; CI builds it
-but nothing is published.
+Tested on one Ryzen 9 7940HS with stock Frigate 0.18.3. CI builds and rehearses the image but
+publishes nothing; a separate manual candidate workflow can publish an explicit RC to
+`ghcr.io/mitchins/frigate-xdna-xdna1` only after maintainer approval.
 
 | | |
 |---|---|
@@ -16,21 +17,26 @@ but nothing is published.
 
 - **Hardware stack.** XDNA2 uses AMD's audited vendor payload (XRT 2.25, FlexMLRT, VAIML
   compiler); XDNA1 uses the distribution's XRT and the open mlir-aie / Peano toolchain.
-- **Licence scope.** The XDNA1 image holds no AMD vendor binary (Apache-2.0 WITH
-  LLVM-exception components only). The XDNA2 image is distributed under the AMD EULA
-  incorporated-distribution route. The two licence sets are not known to conflict, but merging
-  them would put the AMD binaries in every XDNA1 pull and change the audited distribution
-  scope, which needs a renewed component review. This is an engineering reading, not legal
-  advice.
+- **Licence scope.** The XDNA1 image contains no AMD proprietary vendor payload (none of the
+  AMD EULA binaries used by XDNA2). It contains original project code under MIT,
+  mlir-aie/llvm-aie-derived components under Apache-2.0 WITH LLVM-exception, and Ubuntu 26.04/
+  XRT plus Python packages under their own package licences; those terms are not all the same.
+  The XDNA2 image is distributed under the AMD EULA incorporated-distribution route. The two
+  licence sets are not known to conflict, but merging them would put the AMD binaries in every
+  XDNA1 pull and change the audited distribution scope, which needs a renewed component review.
+  This is an engineering reading, not legal advice.
 - **Inside each image** the compile and inference environments stay separate.
-- **CI.** `build.yml` builds this image on every PR without pushing it. The XDNA2 image needs
-  the private vendor payload and is built only by `release.yml` (see [RELEASE.md](RELEASE.md)).
-  Neither CI job runs on an NPU. The XDNA1 job is a release dry run: it builds
-  `linux/amd64` once, exercises the default non-root image with no device/network/source
-  mount, runs one real CPU-only compile of a tiny deterministic ONNX graph, checks the
-  streams, and uploads sanitised manifest/SBOM/inventory records (`image_digest: null`,
-  `published: false`); see [RELEASE.md](RELEASE.md#xdna1-appliance-release-dry-run-open-07).
-  The rehearsal uses `0.0.0-rc.0` and does not publish, tag, attest or qualify hardware.
+- **CI.** `build.yml` builds and rehearses this image on every PR without pushing it, including
+  a loopback-registry candidate handoff rehearsal. The XDNA2 image needs the private vendor
+  payload and is built only by `release.yml` (see [RELEASE.md](RELEASE.md)). Neither CI path
+  runs on an NPU. The XDNA1 release dry run builds `linux/amd64` once, exercises the default
+  non-root image with no device/network/source mount, runs one real CPU-only compile of a tiny
+  deterministic ONNX graph, checks the streams, and uploads sanitised manifest/SBOM/inventory
+  and distribution-evidence records (`image_digest: null`, `published: false`); see
+  [RELEASE.md](RELEASE.md#xdna1-appliance-release-dry-run-open-07). A separate manual
+  `xdna1-candidate.yml` workflow_dispatch path can publish an explicit `X.Y.Z-rc.N` candidate
+  only after the guard, distribution gate and protected `xdna1-candidate` environment approval
+  pass.
 
 ## How it differs from XDNA2
 
@@ -218,6 +224,37 @@ The appliance image's wheel contents are gated at build time (no `.so` in the wh
 `libhostpass.so` is built by the builder stage and installed root-owned `0755`), and its Python
 dependencies are installed with `pip --require-hashes` from `packaging/xdna1/requirements-*.txt`.
 
+## Distribution evidence and release candidate
+
+The image ships original project code under MIT (`/opt/fxdna/legal/LICENSE`), the
+mlir-aie-derived kernel files and `mlir_aie`/`llvm-aie` wheels under Apache-2.0 WITH
+LLVM-exception (`THIRD_PARTY_NOTICES.md` and `licenses/Apache-2.0-with-LLVM-exception.txt`),
+and Ubuntu 26.04 packages — including distribution XRT (`libxrt*`, `python3-xrt`) — plus
+Python wheels under their respective package licences. It does not contain the AMD proprietary
+vendor payload used by the XDNA2 image.
+
+`packaging/xdna1/component-map.json` is the static component map/notice inventory.
+`packaging/xdna1/distribution-review.json` records the reviewed inventory fingerprints and
+notice hashes. Each build generates `distribution-evidence.json`, which reconciles the
+finished image's actual OS and both Python-environment inventories against the SBOM, maps
+each component version to installed licence evidence (Ubuntu copyright text hashes, wheel
+metadata/licence-file hashes, project/derived file hashes, bundled libraries and allowed
+upstream fixture manifest digest), records source-provision references and how they will be
+met, and lists unresolved items with evidence needed. A valid SBOM or this evidence is not
+redistribution approval.
+
+Candidate publication stays blocked while there are unresolved distribution items or
+unreviewed package/evidence drift. The manual `xdna1-candidate.yml` workflow_dispatch path
+requires an unused `X.Y.Z-rc.N` version, the exact reviewed main SHA, green CI and SonarCloud,
+the approval token, the protected `xdna1-candidate` environment and the
+`XDNA1_CANDIDATE_PUBLISH_ENABLED=true` repository variable (disabled by default). It builds
+once, runs the shared checks, pushes only `ghcr.io/mitchins/frigate-xdna-xdna1:<version>` (no
+`latest`/stable aliases), records the registry digest, attaches provenance/SBOM attestations,
+and pulls that exact digest on a fresh runner to verify identity, image configuration and the
+packaged library. A failed post-push check leaves the candidate unqualified; there is no
+overwrite or rebuild. See [RELEASE.md](RELEASE.md#xdna1-release-candidate-open-08) for
+dispatch inputs, environment protection and tester-access notes.
+
 ## Known gaps
 
 - Stock Frigate was run on 0.18.3 only (about 6 minutes, 8 cameras, S-320); not on 0.18.0, and `make test-frigate-e2e` is unimplemented.
@@ -232,4 +269,6 @@ Some files under `src/frigate_xdna/backends/xdna1/kernels` are adapted from
 [mlir-aie](https://github.com/Xilinx/mlir-aie) examples (Apache-2.0 WITH LLVM-exception,
 Copyright AMD) and keep their notices; the licence text is in `licenses/`, and
 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) lists which files and components are
-involved. The rest of this repository is MIT.
+involved. The project source licence is MIT (`LICENSE`); it does not cover Ubuntu/XRT
+packages, Python wheels or derived components, whose installed evidence and terms are
+recorded by the distribution-evidence process above.

@@ -81,6 +81,7 @@ jobs:
           python3 -m json.tool packaging/vendor-files.manifest.json > /dev/null
           python3 -m json.tool packaging/legal/component-map.json > /dev/null
           python3 -m json.tool packaging/xdna1/component-map.json > /dev/null
+          python3 -m json.tool packaging/xdna1/distribution-review.json > /dev/null
           python3 tools/build_vendor_manifest.py --help > /dev/null
           python3 packaging/verify_payload.py --help > /dev/null
           # Native guard must refuse to configure without the vendored XRT
@@ -159,3 +160,46 @@ jobs:
           path: release-out/
           if-no-files-found: error
           retention-days: 7
+
+  xdna1-candidate-rehearsal:
+    name: XDNA1 candidate handoff rehearsal (loopback registry)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start disposable loopback registry (no external writes)
+        run: |
+          set -euo pipefail
+          docker run -d --name xdna1-rehearsal-registry \
+            --publish 127.0.0.1:5000:5000 \
+            --tmpfs /var/lib/registry:rw,size=4g \
+            docker.io/library/registry@sha256:5899cc96578f6bebce9d7cf8a910ced5f15b42ca5914544d2552ba8e89cfb92a
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:5000/v2/ >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "loopback registry did not become ready" >&2
+          exit 1
+      - name: Rehearse candidate build, push, pull-by-digest and rejections
+        env:
+          XDNA1_CANDIDATE_MODE: rehearsal
+          XDNA1_CANDIDATE_VERSION: "0.0.0-rc.0"
+          XDNA1_CANDIDATE_REGISTRY: 127.0.0.1:5000/mitchins/frigate-xdna-xdna1
+        run: python3 tools/xdna1/release_candidate.py
+      - name: Upload candidate rehearsal records
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: xdna1-candidate-rehearsal-records
+          path: candidate-rehearsal-out/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Cleanup loopback registry
+        if: always()
+        run: docker rm -f xdna1-rehearsal-registry 2>/dev/null || true

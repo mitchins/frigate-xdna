@@ -24,10 +24,13 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+import distribution_evidence as dist_evidence
+
 REPO = Path(__file__).resolve().parents[2]
 OUT_DIR = REPO / "release-out"
 DOCKERFILE = REPO / "packaging" / "xdna1" / "Dockerfile"
 COMPONENT_MAP = REPO / "packaging" / "xdna1" / "component-map.json"
+DISTRIBUTION_REVIEW = REPO / "packaging" / "xdna1" / "distribution-review.json"
 
 VERSION = "0.0.0-rc.0"
 TAG = "v" + VERSION
@@ -56,6 +59,7 @@ REQUIRED_COMPONENTS = (
     "gcc_version",
     "legal_notices",
     "license_text",
+    "project_license",
     "component_map",
     "serve_python",
     "fxdna_cli",
@@ -86,6 +90,7 @@ SANITY_SUMMARY_FILE = "sanity-summary.json"
 SBOM_FILE = "sbom.json"
 MANIFEST_FILE = "release-manifest.json"
 CHECKSUMS_FILE = "checksums.sha256"
+DISTRIBUTION_EVIDENCE_FILE = "distribution-evidence.json"
 SCRATCH_DIR = "/data/fxdna-dry-run"
 
 COMPONENT_INSPECT_PY = r"""
@@ -124,6 +129,7 @@ legal_paths = {
     "llvm_exception_license": (
         "/opt/fxdna/legal/licenses/Apache-2.0-with-LLVM-exception.txt"
     ),
+    "project_license": "/opt/fxdna/legal/LICENSE",
     "component_map": "/opt/fxdna/legal/xdna1-component-map.json",
 }
 components = {
@@ -131,6 +137,7 @@ components = {
     "gcc_version": os.path.isfile("/opt/fxdna/gcc-version.txt"),
     "legal_notices": os.path.isfile(legal_paths["third_party_notices"]),
     "license_text": os.path.isfile(legal_paths["llvm_exception_license"]),
+    "project_license": os.path.isfile(legal_paths["project_license"]),
     "component_map": os.path.isfile(legal_paths["component_map"]),
     "serve_python": os.access("/opt/fxdna/venv/bin/python", os.X_OK),
     "fxdna_cli": os.access("/opt/fxdna/venv/bin/fxdna", os.X_OK),
@@ -379,6 +386,265 @@ CREDENTIAL_GREP = (
 )
 
 
+APT_LICENSE_PY = r"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+
+HINTS = (
+    ("AGPL", r"\bAGPL(?:-[0-9.]+)?\b"),
+    ("LGPL", r"\bLGPL(?:-[0-9.]+)?\b"),
+    ("GPL", r"\bGPL(?:-[0-9.]+)?\b"),
+    ("MPL", r"\bMPL(?:-[0-9.]+)?\b"),
+    ("CDDL", r"\bCDDL\b"),
+    ("EPL", r"\bEPL\b"),
+    ("Apache", r"\bApache(?:[ -]?2(?:\.0)?)?\b"),
+    ("MIT", r"\bMIT\b"),
+    ("BSD", r"\bBSD(?:-[0-9.]+)?\b"),
+    ("ISC", r"\bISC\b"),
+    ("Zlib", r"\bZlib\b"),
+    ("PSF", r"\bPSF\b|Python Software Foundation"),
+    ("OpenSSL", r"\bOpenSSL\b"),
+)
+
+
+def sha_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+rows = []
+for name in sys.argv[1:]:
+    path = f"/usr/share/doc/{name}/copyright"
+    row = {
+        "package": name, "path": path, "sha256": None, "bytes": None,
+        "license_hints": [],
+    }
+    if os.path.isfile(path):
+        with open(path, "rb") as handle:
+            data = handle.read()
+        row["sha256"] = hashlib.sha256(data).hexdigest()
+        row["bytes"] = len(data)
+        text = data.decode("utf-8", "replace")
+        row["license_hints"] = sorted(
+            label for label, pattern in HINTS if re.search(pattern, text, re.I)
+        )
+    owned = []
+    if name.startswith("libxrt") or name == "python3-xrt":
+        try:
+            listed = subprocess.check_output(
+                ["dpkg-query", "-L", name], text=True, stderr=subprocess.DEVNULL
+            )
+        except subprocess.CalledProcessError:
+            listed = ""
+        for file_path in sorted(set(listed.splitlines())):
+            base = os.path.basename(file_path)
+            if ".so" not in base and "/dist-packages/" not in file_path:
+                continue
+            real = os.path.realpath(file_path)
+            if os.path.isfile(real):
+                owned.append({
+                    "path": file_path,
+                    "resolved": real,
+                    "sha256": sha_file(real),
+                    "bytes": os.path.getsize(real),
+                })
+    row["owned_library_files"] = owned
+    rows.append(row)
+print(json.dumps(rows, sort_keys=True))
+"""
+
+PYTHON_EVIDENCE_PY = r"""
+import hashlib
+import importlib.metadata as metadata
+import json
+import os
+import re
+import sys
+
+
+def sha_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def entry_for(dist, relative):
+    path = os.path.realpath(str(dist.locate_file(relative)))
+    if not os.path.isfile(path):
+        return None
+    return {"path": path, "sha256": sha_file(path),
+            "bytes": os.path.getsize(path)}
+
+
+packages = {}
+for dist in metadata.distributions():
+    name = dist.metadata.get("Name")
+    if not name:
+        continue
+    key = re.sub(r"[-_.]+", "-", name).lower()
+    metadata_path = None
+    metadata_sha = None
+    files = list(dist.files or [])
+    for relative in files:
+        text = str(relative)
+        if os.path.basename(text) == "METADATA" and ".dist-info" in text:
+            found = entry_for(dist, relative)
+            if found:
+                metadata_path = found["path"]
+                metadata_sha = found["sha256"]
+                break
+    if metadata_path is None:
+        dist_path = getattr(dist, "_path", None)
+        if dist_path is not None:
+            candidate = os.path.join(str(dist_path), "METADATA")
+            if os.path.isfile(candidate):
+                metadata_path = os.path.realpath(candidate)
+                metadata_sha = sha_file(metadata_path)
+    license_files = []
+    native_files = []
+    for relative in files:
+        text = str(relative)
+        lower = text.lower()
+        base = os.path.basename(lower)
+        is_license = (
+            base.startswith(("license", "licence", "copying", "notice",
+                             "authors"))
+            or "/licenses/" in lower or "/license/" in lower
+        )
+        is_native = (
+            base.endswith(".so") or ".so." in base or base.endswith(".pyd")
+        )
+        if not (is_license or is_native):
+            continue
+        found = entry_for(dist, relative)
+        if found is None:
+            continue
+        if is_license:
+            license_files.append(found)
+        if is_native:
+            native_files.append(found)
+    packages[key] = {
+        "name": name,
+        "version": dist.version,
+        "normalized": key,
+        "metadata_path": metadata_path,
+        "metadata_sha256": metadata_sha,
+        "license_expression": dist.metadata.get("License-Expression"),
+        "license_field": dist.metadata.get("License"),
+        "license_classifiers": [
+            item for item in (dist.metadata.get_all("Classifier") or [])
+            if item.startswith("License ::")
+        ],
+        "license_files": sorted(
+            license_files, key=lambda item: item["path"]
+        ),
+        "native_files": sorted(native_files, key=lambda item: item["path"]),
+    }
+print(json.dumps({
+    "prefix": sys.prefix,
+    "python": sys.version.split()[0],
+    "packages": [packages[key] for key in sorted(packages)],
+}, sort_keys=True))
+"""
+
+PROJECT_EVIDENCE_PY = r"""
+import glob
+import hashlib
+import json
+import os
+
+import frigate_xdna.backends.xdna1 as backend
+
+
+def sha_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def file_entry(path):
+    if not os.path.isfile(path):
+        return None
+    return {"path": path, "sha256": sha_file(path),
+            "bytes": os.path.getsize(path)}
+
+
+source_rels = (
+    "kernels/unified_gen.py",
+    "kernels/aie/mm_bias_silu_bf16.cc",
+    "kernels/aie/mm_dx_bf16.cc",
+    "kernels/aie/copy_hdr_i32.cc",
+    "hostpass.c",
+    "hostpass.py",
+    "silu_sigtable.npy",
+    "silu_sigtable_have.npy",
+)
+package_dir = os.path.dirname(backend.__file__)
+source_files = {}
+for rel in source_rels:
+    found = file_entry(os.path.join(package_dir, rel))
+    if found:
+        source_files[rel] = found
+
+legal_paths = {
+    "project_license": "/opt/fxdna/legal/LICENSE",
+    "third_party_notices": "/opt/fxdna/legal/THIRD_PARTY_NOTICES.md",
+    "apache_llvm_exception": (
+        "/opt/fxdna/legal/licenses/Apache-2.0-with-LLVM-exception.txt"
+    ),
+    "component_map": "/opt/fxdna/legal/xdna1-component-map.json",
+}
+legal_files = {
+    key: file_entry(path) or {"path": None, "sha256": None, "bytes": None}
+    for key, path in legal_paths.items()
+}
+
+fixture_roots = []
+for env in ("venv", "compile-venv"):
+    base = f"/opt/fxdna/{env}/lib"
+    fixture_roots.extend(glob.glob(f"{base}/python*/site-packages/onnx/backend/test"))
+    fixture_roots.extend(
+        glob.glob(f"{base}/python*/site-packages/onnxruntime/datasets")
+    )
+counts = {}
+manifest_parts = []
+for root in sorted(fixture_roots):
+    owner = "onnxruntime" if "onnxruntime" in root else "onnx"
+    for dirpath, _dirnames, filenames in os.walk(root):
+        for filename in sorted(filenames):
+            if not filename.endswith(".onnx"):
+                continue
+            path = os.path.join(dirpath, filename)
+            rel = os.path.relpath(path, "/opt/fxdna")
+            manifest_parts.append(f"{rel}\0{sha_file(path)}\n")
+            counts[owner] = counts.get(owner, 0) + 1
+manifest = "".join(sorted(manifest_parts)).encode("utf-8")
+print(json.dumps({
+    "package_dir": package_dir,
+    "source_files": source_files,
+    "legal_files": legal_files,
+    "fixtures": {
+        "count": sum(counts.values()),
+        "manifest_sha256": hashlib.sha256(manifest).hexdigest(),
+        "by_package": {
+            name: {"count": counts[name]} for name in sorted(counts)
+        },
+    },
+}, sort_keys=True))
+"""
+
+
 class DryRunError(RuntimeError):
     """A dry-run check failed."""
 
@@ -594,13 +860,14 @@ def parse_requirement_file(path: Path) -> dict:
     return result
 
 
-def build_image(version: str, revision: str, created: str) -> tuple[str, dict]:
+def build_image(version: str, revision: str, created: str,
+                image_tag: str = IMAGE_TAG) -> tuple[str, dict]:
     cmd = [
         "docker", "buildx", "build", "--load", "--platform", "linux/amd64",
         "--build-arg", f"FXDNA_VERSION={version}",
         "--build-arg", f"FXDNA_REVISION={revision}",
         "--build-arg", f"FXDNA_CREATED={created}",
-        "-f", str(DOCKERFILE), "-t", IMAGE_TAG, str(REPO),
+        "-f", str(DOCKERFILE), "-t", image_tag, str(REPO),
     ]
     proc = run_cmd(cmd, check=False)
     if proc.returncode != 0:
@@ -608,7 +875,7 @@ def build_image(version: str, revision: str, created: str) -> tuple[str, dict]:
             "docker build failed:\n" + (proc.stdout + proc.stderr)[-3000:]
         )
     image_id = docker(
-        ["image", "inspect", "--format", "{{.Id}}", IMAGE_TAG]
+        ["image", "inspect", "--format", "{{.Id}}", image_tag]
     ).stdout.strip()
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
         raise DryRunError(f"unexpected local image ID: {image_id!r}")
@@ -794,6 +1061,7 @@ def check_legal(components: dict, component_map: dict) -> dict:
     expected = {
         "third_party_notices": "THIRD_PARTY_NOTICES.md",
         "llvm_exception_license": "licenses/Apache-2.0-with-LLVM-exception.txt",
+        "project_license": "LICENSE",
         "component_map": "packaging/xdna1/component-map.json",
     }
     image_hashes = components["legal_hashes"]
@@ -814,7 +1082,11 @@ def check_legal(components: dict, component_map: dict) -> dict:
 def apt_inventory(image_id: str) -> list[dict]:
     proc = restricted_run(
         image_id,
-        ["-c", "dpkg-query -W -f='${Package} ${Version} ${Architecture}\\n' | sort"],
+        [
+            "-c",
+            "dpkg-query -W -f='${Package} ${Version} ${Architecture} "
+            "${source:Package} ${source:Version}\\n' | sort",
+        ],
         entrypoint=SH,
     )
     packages = []
@@ -824,12 +1096,51 @@ def apt_inventory(image_id: str) -> list[dict]:
         parts = line.split()
         if len(parts) < 3:
             raise DryRunError(f"unexpected dpkg-query line: {line!r}")
-        packages.append(
-            {"name": parts[0], "version": parts[1], "arch": parts[2]}
-        )
+        packages.append({
+            "name": parts[0],
+            "version": parts[1],
+            "arch": parts[2],
+            "source_package": parts[3] if len(parts) > 3 else parts[0],
+            "source_version": parts[4] if len(parts) > 4 else parts[1],
+        })
     if not packages:
         raise DryRunError("apt package inventory is empty")
     return packages
+
+
+def apt_license_evidence(image_id: str, apt_packages: list[dict]) -> list[dict]:
+    names = [pkg["name"] for pkg in apt_packages]
+    proc = restricted_run(
+        image_id, ["-", *names], entrypoint=SERVE_PYTHON,
+        input_text=APT_LICENSE_PY,
+    )
+    try:
+        rows = json.loads(proc.stdout)
+    except ValueError as exc:
+        raise DryRunError(f"apt licence evidence is not JSON: {exc}") from exc
+    if not isinstance(rows, list):
+        raise DryRunError("apt licence evidence is not a list")
+    return rows
+
+
+def python_license_evidence(image_id: str, python_path: str) -> dict:
+    proc = restricted_run(
+        image_id, ["-"], entrypoint=python_path, input_text=PYTHON_EVIDENCE_PY
+    )
+    try:
+        return json.loads(proc.stdout)
+    except ValueError as exc:
+        raise DryRunError(f"python licence evidence is not JSON: {exc}") from exc
+
+
+def project_evidence(image_id: str) -> dict:
+    proc = restricted_run(
+        image_id, ["-"], entrypoint=SERVE_PYTHON, input_text=PROJECT_EVIDENCE_PY
+    )
+    try:
+        return json.loads(proc.stdout)
+    except ValueError as exc:
+        raise DryRunError(f"project evidence is not JSON: {exc}") from exc
 
 
 def python_inventory(image_id: str, python_path: str) -> dict:
@@ -1130,7 +1441,9 @@ def compile_fixture(image_id: str) -> dict:
 
 def validate_identity(version: str, revision: str, created: str,
                       labels: dict, baked: dict, version_output: str,
-                      manifest: dict) -> bool:
+                      manifest: dict,
+                      expected_image_digest: str | None = None,
+                      expected_published: bool = False) -> bool:
     errors = []
     expected = [
         ("label.source", labels.get(LABEL_SOURCE), SOURCE_URL),
@@ -1145,8 +1458,9 @@ def validate_identity(version: str, revision: str, created: str,
         ("manifest.version", manifest.get("version"), version),
         ("manifest.source_sha", manifest.get("source_sha"), revision),
         ("manifest.built_at", manifest.get("built_at"), created),
-        ("manifest.image_digest", manifest.get("image_digest"), None),
-        ("manifest.published", manifest.get("published"), False),
+        ("manifest.image_digest", manifest.get("image_digest"),
+         expected_image_digest),
+        ("manifest.published", manifest.get("published"), expected_published),
     ]
     for name, got, want in expected:
         if got != want:
@@ -1240,23 +1554,23 @@ def ensure_records_only(out_dir: Path) -> None:
         raise DryRunError(f"forbidden model/artifact in records: {forbidden}")
 
 
-def run_dry_run() -> None:
-    if OUT_DIR.exists():
-        shutil.rmtree(OUT_DIR)
-    OUT_DIR.mkdir(parents=True)
-    meta = checkout_metadata()
+def run_image_checks(*, version: str, image_id: str, inspect: dict,
+                     meta: dict, out_dir: Path, release_kind: str,
+                     image_ref: str, image_digest: str | None,
+                     published: bool, created: str,
+                     extra_manifest: dict | None = None) -> dict:
+    out_dir = Path(out_dir)
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True)
     revision = meta["source_sha"]
-    version = VERSION
-    created = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     base_info = check_dockerfile_pins(DOCKERFILE)
     build_pins = parse_requirement_file(REPO / REQUIREMENTS_BUILD)
     serve_pins = parse_requirement_file(REPO / REQUIREMENTS_SERVE)
     compile_pins = parse_requirement_file(REPO / REQUIREMENTS_COMPILE)
     component_map = json.loads(COMPONENT_MAP.read_text(encoding="utf-8"))
     component_map_bytes = COMPONENT_MAP.read_bytes()
-
-    print(f"building {IMAGE_TAG} at {revision} ({version})...")
-    image_id, inspect = build_image(version, revision, created)
+    component_map_sha = sha256_bytes(component_map_bytes)
     config = inspect.get("Config") or {}
     labels = config.get("Labels") or {}
     env_names = check_image_env(config.get("Env") or [])
@@ -1287,16 +1601,19 @@ def run_dry_run() -> None:
     hygiene = check_hygiene(image_id)
     legal = check_legal(component_data, component_map)
 
-    apt_packages = apt_inventory(image_id)
+    apt_packages = sorted(
+        apt_inventory(image_id),
+        key=lambda item: (item["name"], item["version"], item["arch"]),
+    )
     apt_text = "".join(
         f"{pkg['name']} {pkg['version']} {pkg['arch']}\n"
         for pkg in apt_packages
     )
-    (OUT_DIR / APT_PACKAGES_FILE).write_text(apt_text, encoding="utf-8")
+    (out_dir / APT_PACKAGES_FILE).write_text(apt_text, encoding="utf-8")
     serve_inv = python_inventory(image_id, SERVE_PYTHON)
     compile_inv = python_inventory(image_id, COMPILE_PYTHON)
-    write_json(OUT_DIR / PY_SERVE_FILE, serve_inv)
-    write_json(OUT_DIR / PY_COMPILE_FILE, compile_inv)
+    write_json(out_dir / PY_SERVE_FILE, serve_inv)
+    write_json(out_dir / PY_COMPILE_FILE, compile_inv)
     serve_recon = reconcile_one(serve_pins, serve_inv)
     compile_recon = reconcile_one(compile_pins, compile_inv)
     if not serve_recon["ok"] or not compile_recon["ok"]:
@@ -1304,17 +1621,16 @@ def run_dry_run() -> None:
             "Python environment does not match pins: "
             + json.dumps({"serve": serve_recon, "compile": compile_recon})
         )
-    (OUT_DIR / COMPONENT_MAP_OUT).write_bytes(component_map_bytes)
+    (out_dir / COMPONENT_MAP_OUT).write_bytes(component_map_bytes)
 
     compile_summary = compile_fixture(image_id)
-    write_json(OUT_DIR / COMPILE_SUMMARY_FILE, compile_summary)
+    write_json(out_dir / COMPILE_SUMMARY_FILE, compile_summary)
 
     sbom = build_sbom(
         meta, version, image_id, revision, apt_packages, serve_inv,
-        compile_inv, serve_pins, compile_pins,
-        sha256_bytes(component_map_bytes),
+        compile_inv, serve_pins, compile_pins, component_map_sha,
     )
-    sbom_path = OUT_DIR / SBOM_FILE
+    sbom_path = out_dir / SBOM_FILE
     write_json(sbom_path, sbom)
     sbom_validation = validate_sbom(sbom_path)
     reconciliation = {
@@ -1338,7 +1654,40 @@ def run_dry_run() -> None:
         "sbom_validation": sbom_validation,
         "ok": True,
     }
-    write_json(OUT_DIR / RECONCILIATION_FILE, reconciliation)
+    write_json(out_dir / RECONCILIATION_FILE, reconciliation)
+
+    apt_license = apt_license_evidence(image_id, apt_packages)
+    serve_evidence = python_license_evidence(image_id, SERVE_PYTHON)
+    compile_evidence = python_license_evidence(image_id, COMPILE_PYTHON)
+    project_ev = project_evidence(image_id)
+    review_baseline = (
+        json.loads(DISTRIBUTION_REVIEW.read_text(encoding="utf-8"))
+        if DISTRIBUTION_REVIEW.is_file() else None
+    )
+    distribution = dist_evidence.build_distribution_evidence({
+        "version": version,
+        "revision": revision,
+        "image_id": image_id,
+        "checkout_kind": meta["checkout_kind"],
+        "component_map": component_map,
+        "component_map_sha256": component_map_sha,
+        "sbom": sbom,
+        "apt_packages": apt_packages,
+        "serve_inv": serve_inv,
+        "compile_inv": compile_inv,
+        "serve_pins": serve_pins,
+        "compile_pins": compile_pins,
+        "apt_license": apt_license,
+        "serve_evidence": serve_evidence,
+        "compile_evidence": compile_evidence,
+        "project_evidence": project_ev,
+        "component_data": component_data,
+        "hygiene": hygiene,
+        "review_baseline": review_baseline,
+    })
+    dist_path = out_dir / DISTRIBUTION_EVIDENCE_FILE
+    write_json(dist_path, distribution)
+    dist_gate = distribution["publication_gate"]
 
     floating_inputs = [
         "Ubuntu apt package versions are resolved at build time from the "
@@ -1351,7 +1700,7 @@ def run_dry_run() -> None:
         "requirements-compile.txt; upstream asset removal would fail the build.",
         "The build timestamp is recorded in the OCI created label and manifest "
         "built_at; the local image ID is daemon-specific and image_digest is "
-        "null because nothing is published.",
+        "null until an approved candidate push records a registry digest.",
         "PR test merge revisions are recorded separately from branch heads via "
         "checkout_kind, source_sha, branch_head_sha, pr_head_sha and "
         "pr_test_merge_sha.",
@@ -1360,13 +1709,13 @@ def run_dry_run() -> None:
     ]
     manifest = {
         "schema_version": 1,
-        "release_kind": "xdna1-release-dry-run",
-        "image": IMAGE_TAG,
-        "image_digest": None,
+        "release_kind": release_kind,
+        "image": image_ref,
+        "image_digest": image_digest,
         "local_image_id": image_id,
-        "published": False,
+        "published": published,
         "version": version,
-        "tag": TAG,
+        "tag": f"v{version}",
         "stable": False,
         "channel": "release-candidate",
         "source_sha": revision,
@@ -1398,23 +1747,28 @@ def run_dry_run() -> None:
         "libhostpass_sha256": library["sha256"],
         "worker_launcher_sha256": launcher["sha256"],
         "apt_packages": APT_PACKAGES_FILE,
-        "apt_packages_sha256": sha256_file(OUT_DIR / APT_PACKAGES_FILE),
+        "apt_packages_sha256": sha256_file(out_dir / APT_PACKAGES_FILE),
         "python_serve_packages": PY_SERVE_FILE,
-        "python_serve_packages_sha256": sha256_file(OUT_DIR / PY_SERVE_FILE),
+        "python_serve_packages_sha256": sha256_file(out_dir / PY_SERVE_FILE),
         "python_compile_packages": PY_COMPILE_FILE,
         "python_compile_packages_sha256": sha256_file(
-            OUT_DIR / PY_COMPILE_FILE
+            out_dir / PY_COMPILE_FILE
         ),
         "sbom": SBOM_FILE,
         "sbom_sha256": sha256_file(sbom_path),
         "requirements_reconciliation": RECONCILIATION_FILE,
         "requirements_reconciliation_sha256": sha256_file(
-            OUT_DIR / RECONCILIATION_FILE
+            out_dir / RECONCILIATION_FILE
         ),
         "component_map": COMPONENT_MAP_OUT,
-        "component_map_sha256": sha256_file(OUT_DIR / COMPONENT_MAP_OUT),
+        "component_map_sha256": sha256_file(out_dir / COMPONENT_MAP_OUT),
         "compile_summary": COMPILE_SUMMARY_FILE,
-        "compile_summary_sha256": sha256_file(OUT_DIR / COMPILE_SUMMARY_FILE),
+        "compile_summary_sha256": sha256_file(out_dir / COMPILE_SUMMARY_FILE),
+        "distribution_evidence": DISTRIBUTION_EVIDENCE_FILE,
+        "distribution_evidence_sha256": sha256_file(dist_path),
+        "distribution_publication_ready": dist_gate["available"],
+        "distribution_blocked_reasons": dist_gate["blocked_reasons"],
+        "distribution_unresolved_count": dist_gate["unresolved_count"],
         "built_at": created,
         "builder": (
             "github-hosted runner"
@@ -1425,8 +1779,11 @@ def run_dry_run() -> None:
         "distribution_review_gaps": component_map["distribution_review_gaps"],
         "applicable_notices": component_map["applicable_notices"],
     }
+    if extra_manifest:
+        manifest.update(extra_manifest)
     validate_identity(
-        version, revision, created, labels, baked, version_output, manifest
+        version, revision, created, labels, baked, version_output, manifest,
+        expected_image_digest=image_digest, expected_published=published,
     )
     negative_tests = run_negative_tests(
         version, revision, created, labels, baked, version_output, manifest,
@@ -1467,19 +1824,43 @@ def run_dry_run() -> None:
         "hygiene": hygiene,
         "negative_tests": negative_tests,
         "sbom_validation": sbom_validation,
+        "distribution_gate": dist_gate,
         "ok": True,
     }
-    write_json(OUT_DIR / SANITY_SUMMARY_FILE, sanity)
+    write_json(out_dir / SANITY_SUMMARY_FILE, sanity)
     manifest["sanity_summary"] = SANITY_SUMMARY_FILE
     manifest["sanity_summary_sha256"] = sha256_file(
-        OUT_DIR / SANITY_SUMMARY_FILE
+        out_dir / SANITY_SUMMARY_FILE
     )
     validate_identity(
-        version, revision, created, labels, baked, version_output, manifest
+        version, revision, created, labels, baked, version_output, manifest,
+        expected_image_digest=image_digest, expected_published=published,
     )
-    write_json(OUT_DIR / MANIFEST_FILE, manifest)
-    ensure_records_only(OUT_DIR)
-    write_checksums(OUT_DIR)
+    write_json(out_dir / MANIFEST_FILE, manifest)
+    ensure_records_only(out_dir)
+    write_checksums(out_dir)
+    return {
+        "manifest": manifest,
+        "sanity": sanity,
+        "compile_summary": compile_summary,
+        "distribution": distribution,
+    }
+
+
+def run_dry_run() -> None:
+    meta = checkout_metadata()
+    revision = meta["source_sha"]
+    version = VERSION
+    created = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    print(f"building {IMAGE_TAG} at {revision} ({version})...")
+    image_id, inspect = build_image(version, revision, created)
+    result = run_image_checks(
+        version=version, image_id=image_id, inspect=inspect, meta=meta,
+        out_dir=OUT_DIR, release_kind="xdna1-release-dry-run",
+        image_ref=IMAGE_TAG, image_digest=None, published=False,
+        created=created,
+    )
+    compile_summary = result["compile_summary"]
     print(
         f"dry run complete: image={image_id} version={version} "
         f"revision={revision} segments={compile_summary['artifact']['segments']}"

@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +10,7 @@ from subprocess import CompletedProcess
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tools" / "xdna1"))
 SCRIPT = REPO / "tools" / "xdna1" / "release_dry_run.py"
 SPEC = importlib.util.spec_from_file_location("xdna1_release_dry_run", SCRIPT)
 if SPEC is None or SPEC.loader is None:
@@ -263,6 +265,7 @@ class TestComponentMap(unittest.TestCase):
         self.assertTrue(doc["components"])
         self.assertTrue(doc["distribution_review_gaps"])
         notices = [item["repo"] for item in doc["applicable_notices"]]
+        self.assertIn("LICENSE", notices)
         self.assertIn("THIRD_PARTY_NOTICES.md", notices)
         self.assertIn(
             "licenses/Apache-2.0-with-LLVM-exception.txt", notices
