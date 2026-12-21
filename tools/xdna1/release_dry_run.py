@@ -544,6 +544,24 @@ def check_dockerfile_pins(path: Path) -> dict:
     }
 
 
+def _new_requirement_block(path: Path, raw: str, stripped: str) -> dict:
+    match = re.match(r"^([A-Za-z0-9_.-]+)==([^\s\\]+)\s*\\?$", stripped)
+    if not match:
+        raise DryRunError(f"unparsed requirement in {path}: {raw!r}")
+    return {
+        "name": match.group(1),
+        "version": match.group(2),
+        "hashes": 1 if "--hash=sha256:" in stripped else 0,
+    }
+
+
+def _add_hash_line(path: Path, current: dict | None, stripped: str) -> None:
+    if current is None:
+        raise DryRunError(f"orphan hash line in {path}")
+    if "--hash=sha256:" in stripped:
+        current["hashes"] += 1
+
+
 def _read_requirement_blocks(path: Path) -> list[dict]:
     blocks = []
     current = None
@@ -552,19 +570,9 @@ def _read_requirement_blocks(path: Path) -> list[dict]:
         if not stripped or stripped.startswith("#"):
             continue
         if raw[0].isspace() or stripped.startswith("--hash"):
-            if current is None:
-                raise DryRunError(f"orphan hash line in {path}")
-            if "--hash=sha256:" in stripped:
-                current["hashes"] += 1
+            _add_hash_line(path, current, stripped)
             continue
-        match = re.match(r"^([A-Za-z0-9_.-]+)==([^\s\\]+)\s*\\?$", stripped)
-        if not match:
-            raise DryRunError(f"unparsed requirement in {path}: {raw!r}")
-        current = {
-            "name": match.group(1),
-            "version": match.group(2),
-            "hashes": 1 if "--hash=sha256:" in stripped else 0,
-        }
+        current = _new_requirement_block(path, raw, stripped)
         blocks.append(current)
     return blocks
 
