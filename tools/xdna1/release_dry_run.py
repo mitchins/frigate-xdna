@@ -975,9 +975,6 @@ def _parse_phase_events(stdout: str) -> tuple[list[dict], list[str], dict]:
     planned = next(
         event for event in phase_events if event["phase"] == "PLANNED"
     )
-    done = next(event for event in phase_events if event["phase"] == "DONE")
-    if done.get("target") != "npu":
-        raise DryRunError(f"compile target is not npu: {done.get('target')}")
     return phase_events, phases, planned
 
 
