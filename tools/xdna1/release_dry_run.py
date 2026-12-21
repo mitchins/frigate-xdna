@@ -515,6 +515,8 @@ for dist in metadata.distributions():
         text = str(relative)
         lower = text.lower()
         base = os.path.basename(lower)
+        if "__pycache__" in lower or base.endswith((".pyc", ".pyo")):
+            continue
         is_license = (
             base.startswith(("license", "licence", "copying", "notice",
                              "authors"))
