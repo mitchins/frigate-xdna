@@ -1050,14 +1050,15 @@ def compile_fixture(image_id: str) -> dict:
             extra_env=compile_env,
         )
         phase_events, phases, planned = _parse_phase_events(compile_proc.stdout)
-        docker(["cp", str(REPO / "tools/xdna1/check_stream.py"),
-                f"{name}:{scratch}/check_stream.py"])
+        check_stream_src = (REPO / "tools/xdna1/check_stream.py").read_text(
+            encoding="utf-8"
+        )
         check_proc = container_exec(
             name, [
-                SERVE_PYTHON, f"{scratch}/check_stream.py",
-                f"{scratch}/build", f"{scratch}/model.onnx",
+                SERVE_PYTHON, "-", f"{scratch}/build",
+                f"{scratch}/model.onnx",
             ],
-            extra_env=compile_env,
+            input_text=check_stream_src, extra_env=compile_env,
         )
         check_lines, checked = _parse_stream_check(check_proc.stdout)
         readback_proc = container_exec(
