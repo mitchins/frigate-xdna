@@ -564,6 +564,62 @@ def _python_source_provision(name: str, version: str, hints: list[str]) -> dict:
     }
 
 
+def _python_mapped_via(has_direct: bool, static_override: bool,
+                       override: dict | None) -> str:
+    if has_direct:
+        return "direct"
+    if not static_override:
+        return "direct"
+    if (override or {}).get("bundled_in"):
+        return "bundled-parent-wheel"
+    return "component-map-notice"
+
+
+def _python_licence_value(evidence: dict, override: dict | None) -> str | None:
+    direct = evidence.get("license_expression") or evidence.get("license_field")
+    if direct:
+        return direct
+    classifiers = evidence.get("license_classifiers") or []
+    if classifiers:
+        return classifiers[0]
+    return (override or {}).get("licence")
+
+
+def _python_notice_paths(evidence: dict, override: dict | None) -> list[str]:
+    paths = [
+        item["path"] for item in (evidence.get("license_files") or [])
+        if item.get("path")
+    ]
+    if override and override.get("notice"):
+        paths.append(override["notice"])
+    return sorted(set(paths))
+
+
+def _python_evidence_payload(evidence: dict, override: dict | None,
+                             parent: dict | None, has_direct: bool,
+                             static_override: bool, hints: list[str]) -> dict:
+    return {
+        "kind": "installed-wheel-metadata-and-files",
+        "metadata_path": evidence.get("metadata_path"),
+        "metadata_sha256": evidence.get("metadata_sha256"),
+        "license_expression": evidence.get("license_expression"),
+        "license_field": evidence.get("license_field"),
+        "license_classifiers": evidence.get("license_classifiers") or [],
+        "license_files": evidence.get("license_files") or [],
+        "license_hints": hints,
+        "mapped_via": _python_mapped_via(
+            has_direct, static_override, override
+        ),
+        "parent_package": (override or {}).get("bundled_in"),
+        "parent_metadata_path": (parent or {}).get("metadata_path"),
+        "parent_metadata_sha256": (parent or {}).get("metadata_sha256"),
+        "parent_license_files": (parent or {}).get("license_files", []),
+        "notice_evidence": _python_notice_evidence(
+            (override or {}).get("notice")
+        ),
+    }
+
+
 def _regular_python_record(comp_id: str, pkg: dict, evidence: dict,
                            python_records: dict, env_records: dict,
                            normalized: str, unresolved: list[dict]) -> dict:
@@ -580,15 +636,6 @@ def _regular_python_record(comp_id: str, pkg: dict, evidence: dict,
     )
     mapped = has_direct or static_override
     hints = license_hints(_python_license_text(evidence))
-    notice_paths = [item["path"] for item in license_files if item.get("path")]
-    if override and override.get("notice"):
-        notice_paths.append(override["notice"])
-    mapped_via = "direct"
-    if not has_direct and static_override:
-        mapped_via = (
-            "bundled-parent-wheel" if (override or {}).get("bundled_in")
-            else "component-map-notice"
-        )
     record = {
         "component": comp_id,
         "name": pkg["name"],
@@ -597,30 +644,11 @@ def _regular_python_record(comp_id: str, pkg: dict, evidence: dict,
         "pin_status": (
             "pinned" if normalized in env_records["pins"] else "unpinned"
         ),
-        "licence": (
-            license_expression or license_field
-            or (classifiers[0] if classifiers else None)
-            or (override or {}).get("licence")
+        "licence": _python_licence_value(evidence, override),
+        "licence_evidence": _python_evidence_payload(
+            evidence, override, parent, has_direct, static_override, hints
         ),
-        "licence_evidence": {
-            "kind": "installed-wheel-metadata-and-files",
-            "metadata_path": evidence.get("metadata_path"),
-            "metadata_sha256": evidence.get("metadata_sha256"),
-            "license_expression": license_expression,
-            "license_field": license_field,
-            "license_classifiers": classifiers,
-            "license_files": license_files,
-            "license_hints": hints,
-            "mapped_via": mapped_via,
-            "parent_package": (override or {}).get("bundled_in"),
-            "parent_metadata_path": (parent or {}).get("metadata_path"),
-            "parent_metadata_sha256": (parent or {}).get("metadata_sha256"),
-            "parent_license_files": (parent or {}).get("license_files", []),
-            "notice_evidence": _python_notice_evidence(
-                (override or {}).get("notice")
-            ),
-        },
-        "notices": sorted(set(notice_paths)),
+        "notices": _python_notice_paths(evidence, override),
         "native_file_count": len(native_files),
         "source_provision": _python_source_provision(
             pkg["name"], pkg["version"], hints
