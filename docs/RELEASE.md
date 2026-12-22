@@ -62,6 +62,89 @@ distribution/licence review for Ubuntu packages and Python wheels;
 approve any future XDNA1 publication path; and qualify the actual
 candidate by image digest on XDNA1 hardware in a separate approved step.
 
+## XDNA1 release candidate (OPEN-08)
+
+The candidate path is manual only: `.github/workflows/xdna1-candidate.yml`
+has `workflow_dispatch` and no `push`/`pull_request` trigger. It proposes
+the package `ghcr.io/mitchins/frigate-xdna-xdna1` and only ever tags an
+explicit `X.Y.Z-rc.N` version; `latest`, stable aliases, rehearsal versions
+(`0.0.0-rc.*`), existing git/registry tags, other refs, stale revisions and
+missing approval are rejected. Publishing is disabled by default: the guard
+requires `publish: true` and the repository variable
+`XDNA1_CANDIDATE_PUBLISH_ENABLED` set to `true`, plus the explicit
+`approval` input token `I_APPROVE_XDNA1_CANDIDATE`. The guard also verifies
+that the requested `source_sha` is the current `main` commit and that its
+source CI checks, including the loopback handoff, and SonarCloud main gate
+are green for that revision. It ignores jobs from the candidate workflow
+itself. All candidate dispatches share one fixed concurrency group
+(`xdna1-candidate-publish`, `cancel-in-progress: false`) so whitespace variants
+of the same version cannot run concurrently; running/approval-waiting runs are
+not cancelled.
+
+The approved `publish` job runs under the protected `xdna1-candidate`
+GitHub environment (the maintainer configures required reviewers there;
+this workflow does not change repository settings) and is the only job
+with `packages: write`, `id-token: write` and `attestations: write`; all
+other jobs are read-only. It builds `linux/amd64` once, runs the shared
+OPEN-07 checks (identity, real CPU-only compile, stream checks, cleanup,
+hygiene, SBOM validation) and the distribution gate. The gate blocks before
+any push if `distribution-evidence.json` contains unresolved component
+obligations/evidence gaps or if the finished image's OS/Python inventory
+or notice text differs from `packaging/xdna1/distribution-review.json`
+(unreviewed package drift). It then pushes those same bytes to
+`ghcr.io/mitchins/frigate-xdna-xdna1:<version>`, records the registry
+manifest digest and immutable pull reference, and attaches build-provenance
+and SBOM attestations. A fresh-runner `validate` job requires the published
+digest output, both GitHub attestation IDs and a matching subject and SBOM
+hash in the build records. It pulls that exact
+digest, rechecks identity, image configuration, packaged root-owned
+library and notices, and writes `candidate-qualification.json`; a failed
+post-push check leaves the candidate unqualified. There is no overwrite
+or rebuild of an existing RC.
+
+Rehearsal/handoff proof remains separate from real registry receipts:
+`build.yml`'s `xdna1-candidate-rehearsal` job runs the same candidate
+script on the hosted runner against a disposable loopback `registry`
+container, pushes and pulls back by digest, verifies identity/config/
+library and proves rejection of altered identity, wrong digest, missing
+notice and unapproved publication. Rehearsals preserve `0.0.0-rc.0`,
+`published: false` and `image_digest: null`; loopback digests are recorded
+only as `rehearsal_registry_digest`/`rehearsal_pull_reference`.
+
+Distribution evidence: `packaging/xdna1/component-map.json` maps static
+components/notices; `packaging/xdna1/distribution-review.json` records the
+reviewed inventory and package-evidence fingerprints (installed copyright
+hashes/source package references, wheel metadata and licence-file hashes,
+project/bundled evidence) and notice hashes; the generated
+`distribution-evidence.json` reconciles actual image inventories with the
+SBOM and maps Ubuntu/XRT packages, both Python environments, bundled
+libraries and allowed upstream fixtures, and project/derived kernels to
+versioned installed licence evidence (copyright/wheel metadata/file hashes),
+source-provision references and how they will be met, plus unresolved items
+with evidence needed. Installed copyright/licence texts are reused and hashed,
+not recopied into artifacts. A valid SBOM is not redistribution approval;
+maintainer distribution review and protected-environment approval remain
+required. Source-provision requirements (for example copyleft packages
+identified from installed copyright hints) are recorded with exact source
+package/version references; the source is not embedded beyond project/derived
+sources in the wheel.
+
+Check both Git tag forms and the XDNA1 registry tag before choosing a version.
+The vendor release already uses `v0.1.0-rc.1`.
+Example dispatch inputs, subject to availability, are `version: 0.1.4-rc.1`,
+`source_sha: <exact reviewed main SHA>`, `approval: I_APPROVE_XDNA1_CANDIDATE`,
+`publish: true`, after the maintainer sets `XDNA1_CANDIDATE_PUBLISH_ENABLED=true`
+and the `xdna1-candidate` environment is protected with required reviewers.
+Tester access (for example Nils pulling the candidate) is a maintainer
+package-permission/visibility action on `ghcr.io/mitchins/frigate-xdna-xdna1`
+(read-only package access or a pull token; no settings are changed here).
+Remaining untested delivery steps after this PR: real GHCR push/attestation/
+publish approval (not exercised externally here), environment protection
+configuration, tester access grant, and XDNA1 hardware qualification by
+digest (one previously measured model, real Frigate ZMQ positive/negative,
+stability testing; preserve the #58 sweep). Hardware qualification and public
+release remain separate decisions.
+
 The audited vendor payload is not in the repo and never enters CI
 artifacts: it ships as a content-pinned tarball in a PRIVATE Backblaze
 B2 bucket (`packaging/vendor-bundle.json` records bucket, bundle name

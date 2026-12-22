@@ -51,8 +51,15 @@ project MIT licence. The licence text is `licenses/Apache-2.0-with-LLVM-exceptio
 
 The appliance image installs `mlir_aie` and `llvm-aie` (both Apache-2.0 WITH
 LLVM-exception) as sha256-pinned wheels, and XRT from the distribution; none is stored in
-this repository. Compiled artifacts in the user's data volume are outputs of that
-toolchain from the user's own model. Model weights are user-supplied and not committed.
+this repository. The XDNA1 appliance also installs Ubuntu 26.04 packages and hash-pinned
+Python wheels under their respective package licences; it does not use the AMD EULA vendor
+payload above. `LICENSE` (project MIT) and `THIRD_PARTY_NOTICES.md` plus
+`licenses/Apache-2.0-with-LLVM-exception.txt` ship under `/opt/fxdna/legal/`. Per-image
+installed licence evidence, source package references, notices, unresolved items and
+candidate distribution-gate results are recorded by the OPEN-08 evidence workflow (see
+`docs/RELEASE.md`); an SBOM is not redistribution approval. Compiled artifacts in the
+user's data volume are outputs of that toolchain from the user's own model. Model weights
+are user-supplied and not committed.
 
 ## Two images, two licence sets
 

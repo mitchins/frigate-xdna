@@ -3,13 +3,23 @@
   "image": "packaging/xdna1/Dockerfile",
   "components": [
     {
+      "id": "project",
       "name": "frigate-xdna",
       "licence": "MIT",
       "scope": "project source and installed Python package",
-      "notice": "/opt/fxdna/legal/THIRD_PARTY_NOTICES.md",
+      "notices": [
+        "/opt/fxdna/legal/LICENSE",
+        "/opt/fxdna/legal/THIRD_PARTY_NOTICES.md"
+      ],
+      "source_provision": {
+        "required": false,
+        "requirement": "MIT copyright and permission notice inclusion",
+        "how_met": "LICENSE text ships at /opt/fxdna/legal/LICENSE; source is in the repository and installed wheel."
+      },
       "notes": "The project MIT licence covers original project code only."
     },
     {
+      "id": "derived-kernels",
       "name": "mlir-aie-derived kernel sources",
       "licence": "Apache-2.0 WITH LLVM-exception",
       "files": [
@@ -17,28 +27,52 @@
         "src/frigate_xdna/backends/xdna1/kernels/aie/mm_bias_silu_bf16.cc",
         "src/frigate_xdna/backends/xdna1/kernels/aie/mm_dx_bf16.cc"
       ],
-      "notice": "/opt/fxdna/legal/licenses/Apache-2.0-with-LLVM-exception.txt"
+      "notice": "/opt/fxdna/legal/licenses/Apache-2.0-with-LLVM-exception.txt",
+      "source_provision": {
+        "required": false,
+        "requirement": "Apache-2.0 license/notice retention; source files included",
+        "how_met": "Derived source files ship in the installed wheel and repository; Apache text and THIRD_PARTY_NOTICES.md ship under /opt/fxdna/legal."
+      }
     },
     {
+      "id": "mlir-aie",
       "name": "mlir_aie",
       "licence": "Apache-2.0 WITH LLVM-exception",
       "pin_file": "packaging/xdna1/requirements-compile.txt",
       "notice": "/opt/fxdna/legal/licenses/Apache-2.0-with-LLVM-exception.txt"
     },
     {
+      "id": "llvm-aie",
       "name": "llvm-aie",
       "licence": "Apache-2.0 WITH LLVM-exception",
       "pin_file": "packaging/xdna1/requirements-compile.txt",
       "notice": "/opt/fxdna/legal/licenses/Apache-2.0-with-LLVM-exception.txt"
     },
     {
-      "name": "Ubuntu 26.04 base and distribution XRT packages",
-      "licence": "per-package Ubuntu archive terms (not individually mapped here)",
-      "inventory": "apt-packages.txt"
+      "id": "eudsl-python-extras",
+      "name": "eudsl-python-extras",
+      "licence": "Apache-2.0 WITH LLVM-exception",
+      "bundled_in": "mlir-aie",
+      "notice": "/opt/fxdna/legal/licenses/Apache-2.0-with-LLVM-exception.txt",
+      "notes": "Bundled inside the mlir_aie wheel, not a separate wheel."
     },
     {
+      "id": "ubuntu-os-packages",
+      "name": "Ubuntu 26.04 base and distribution XRT packages",
+      "licence": "per-package terms in installed /usr/share/doc/<package>/copyright",
+      "inventory": "apt-packages.txt",
+      "evidence": "distribution-evidence.json maps every actual package/version/architecture to its installed copyright file hash, source package reference and licence hints.",
+      "source_provision": {
+        "required": "per package where installed copyright hints identify copyleft terms",
+        "requirement": "exact corresponding source package/version reference and source availability/offer review",
+        "how_met": "Exact Ubuntu source package and source version are recorded for every package in distribution-evidence.json; source is not embedded in the image; maintainer distribution approval must confirm source availability/offer."
+      },
+      "notes": "Includes libxrt2, libxrt-npu2, libxrt-utils, libxrt-utils-npu and python3-xrt from the Ubuntu archive."
+    },
+    {
+      "id": "python-environments",
       "name": "Python serve and compile environments",
-      "licence": "per-wheel metadata (not individually mapped here)",
+      "licence": "per-wheel installed metadata and licence files",
       "inventories": [
         "python-serve-packages.json",
         "python-compile-packages.json"
@@ -46,10 +80,23 @@
       "pin_files": [
         "packaging/xdna1/requirements-serve.txt",
         "packaging/xdna1/requirements-compile.txt"
-      ]
+      ],
+      "evidence": "distribution-evidence.json maps every installed distribution/version in both environments to its metadata hash, licence expression/classifier fields and installed licence file hashes.",
+      "notes": "Unpinned packages (pip/wheel/frigate-xdna and bundled extras) are reconciled as extras and separately mapped to project/bundled evidence."
+    },
+    {
+      "id": "bundled-libraries-and-fixtures",
+      "name": "Bundled libraries and upstream fixture data",
+      "licence": "owner-package or project evidence mapped in distribution-evidence.json",
+      "evidence": "libhostpass.so and the worker launcher map to the project MIT evidence; XRT library files map to their owning Ubuntu package; Python native files map to their owning wheel; allowed ONNX package test fixtures map to onnx/onnxruntime package evidence and are recorded by path+sha256 manifest digest (fixture bytes are not uploaded).",
+      "notes": "No project test trees, private models, credentials or AMD proprietary vendor payload are shipped."
     }
   ],
   "applicable_notices": [
+    {
+      "repo": "LICENSE",
+      "image": "/opt/fxdna/legal/LICENSE"
+    },
     {
       "repo": "THIRD_PARTY_NOTICES.md",
       "image": "/opt/fxdna/legal/THIRD_PARTY_NOTICES.md"
@@ -59,10 +106,12 @@
       "image": "/opt/fxdna/legal/licenses/Apache-2.0-with-LLVM-exception.txt"
     }
   ],
+  "source_provision_policy": "Record every detected source-provision requirement by component with a source package/version or source-available component reference and how it will be met; no source bytes are bundled in the appliance beyond the project/derived source files in the installed wheel.",
   "distribution_review_gaps": [
-    "XDNA1 image publication is not authorised; this dry run records only local rehearsal evidence.",
-    "Ubuntu package and Python wheel licence texts are not individually copied or mapped; distribution review is required before any external publication.",
-    "No XDNA1 hardware qualification by image digest has been performed in this dry run; a separate approved hardware step is required.",
+    "Distribution evidence reconciliation is engineering evidence, not legal approval or redistribution approval; a valid SBOM does not authorise publication.",
+    "Ubuntu/XRT package and Python wheel licence texts are mapped by installed file/metadata hashes rather than copied wholesale into release artifacts; review the referenced installed texts and source-provision plan before candidate publication.",
+    "Candidate publication remains blocked by the evidence gate on any unresolved component or unreviewed package/evidence drift, and by the protected candidate environment approval.",
+    "No XDNA1 hardware qualification by image digest has been performed; a separate approved hardware step on XDNA1 is required before public release.",
     "Apt package versions are resolved at build time from the pinned Ubuntu base digest; image bytes are not claimed byte-reproducible.",
     "XRT distribution packages are taken from Ubuntu; no AMD proprietary vendor payload is included in this image."
   ]

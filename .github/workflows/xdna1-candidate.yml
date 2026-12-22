@@ -1,0 +1,224 @@
+# XDNA1 release-candidate path (OPEN-08).
+#
+# Manual workflow_dispatch only. Publishing is disabled by default: the guard
+# requires publish=true, the repository variable XDNA1_CANDIDATE_PUBLISH_ENABLED
+# set to "true", the exact approval token input, refs/heads/main, the current
+# reviewed main SHA, green CI and SonarCloud. The publish job additionally uses
+# the protected xdna1-candidate environment (required reviewer approval) and
+# is the only job with packages/id-token/attestations write permission, limited
+# to ghcr.io/mitchins/frigate-xdna-xdna1:<version> (no latest/stable aliases).
+# The validate job runs on a fresh runner and pulls the exact digest.
+name: XDNA1 Candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Unused X.Y.Z-rc.N candidate version (0.0.0-rc.* rehearsal rejected)"
+        required: true
+        type: string
+      source_sha:
+        description: "Exact reviewed main commit SHA (40 hex)"
+        required: true
+        type: string
+      approval:
+        description: "Maintainer approval token: I_APPROVE_XDNA1_CANDIDATE"
+        required: true
+        type: string
+      publish:
+        description: "Publish this candidate to ghcr.io/mitchins/frigate-xdna-xdna1 (default false)"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  # Serialize every candidate dispatch regardless of raw input whitespace so
+  # two runs cannot race the same RC tag. Running/approval-waiting runs are not
+  # cancelled; later dispatches queue (GitHub allows one pending run per group).
+  group: xdna1-candidate-publish
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    name: Validate candidate inputs, CI and Sonar (read-only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Guard inputs, source revision, CI and Sonar
+        env:
+          XDNA1_CANDIDATE_MODE: guard
+          XDNA1_CANDIDATE_VERSION: ${{ inputs.version }}
+          XDNA1_CANDIDATE_SOURCE_SHA: ${{ inputs.source_sha }}
+          XDNA1_CANDIDATE_APPROVAL: ${{ inputs.approval }}
+          XDNA1_CANDIDATE_PUBLISH: ${{ inputs.publish }}
+          XDNA1_CANDIDATE_PUBLISH_ENABLED: ${{ vars.XDNA1_CANDIDATE_PUBLISH_ENABLED }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: python3 tools/xdna1/release_candidate.py
+
+  publish:
+    name: Build once, verify and push approved XDNA1 candidate
+    needs: guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: xdna1-candidate
+    permissions:
+      contents: read
+      checks: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.candidate.outputs.digest }}
+      pull_reference: ${{ steps.candidate.outputs.pull_reference }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Login to GHCR for the approved candidate package
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$GHCR_TOKEN" | \
+            docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Build and verify candidate before publication
+        id: candidate
+        env:
+          XDNA1_CANDIDATE_MODE: publish
+          XDNA1_CANDIDATE_VERSION: ${{ inputs.version }}
+          XDNA1_CANDIDATE_SOURCE_SHA: ${{ inputs.source_sha }}
+          XDNA1_CANDIDATE_APPROVAL: ${{ inputs.approval }}
+          XDNA1_CANDIDATE_PUBLISH: ${{ inputs.publish }}
+          XDNA1_CANDIDATE_PUBLISH_ENABLED: ${{ vars.XDNA1_CANDIDATE_PUBLISH_ENABLED }}
+          XDNA1_CANDIDATE_REGISTRY: ghcr.io/mitchins/frigate-xdna-xdna1
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: python3 tools/xdna1/release_candidate.py
+      - name: Attest build provenance (OIDC)
+        id: provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/mitchins/frigate-xdna-xdna1
+          subject-digest: ${{ steps.candidate.outputs.digest }}
+          push-to-registry: false
+      - name: Attest SBOM (OIDC)
+        id: sbom
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
+        with:
+          subject-name: ghcr.io/mitchins/frigate-xdna-xdna1
+          subject-digest: ${{ steps.candidate.outputs.digest }}
+          sbom-path: candidate-out/sbom.json
+          push-to-registry: false
+      - name: Record attestation subjects in candidate evidence
+        env:
+          CANDIDATE_DIGEST: ${{ steps.candidate.outputs.digest }}
+          CANDIDATE_PULL_REFERENCE: ${{ steps.candidate.outputs.pull_reference }}
+          PROVENANCE_ID: ${{ steps.provenance.outputs.attestation-id }}
+          SBOM_ID: ${{ steps.sbom.outputs.attestation-id }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from datetime import datetime, timezone
+          from pathlib import Path
+          out = Path("candidate-out")
+          sbom = out / "sbom.json"
+          if not all(os.environ.get(k) for k in ("CANDIDATE_DIGEST", "PROVENANCE_ID", "SBOM_ID")):
+              raise SystemExit("Missing candidate digest or GitHub attestation ID")
+          record = {
+              "schema_version": 1,
+              "subject_name": "ghcr.io/mitchins/frigate-xdna-xdna1",
+              "subject_digest": os.environ["CANDIDATE_DIGEST"],
+              "pull_reference": os.environ["CANDIDATE_PULL_REFERENCE"],
+              "sbom_path": "sbom.json",
+              "sbom_sha256": hashlib.sha256(sbom.read_bytes()).hexdigest(),
+              "attestations": ["build-provenance", "cyclonedx-sbom"],
+              "provenance_id": os.environ["PROVENANCE_ID"],
+              "sbom_id": os.environ["SBOM_ID"],
+              "push_to_registry": False,
+              "recorded_at": datetime.now(timezone.utc).strftime(
+                  "%Y-%m-%dT%H:%M:%SZ"
+              ),
+          }
+          path = out / "attestation-record.json"
+          path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+          lines = []
+          for item in sorted(out.iterdir()):
+              if item.is_file() and item.name != "checksums.sha256":
+                  digest = hashlib.sha256(item.read_bytes()).hexdigest()
+                  lines.append(f"{digest}  {item.name}")
+          (out / "checksums.sha256").write_text("\n".join(lines) + "\n")
+          PY
+      - name: Upload candidate build records
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: xdna1-candidate-build-records
+          path: candidate-out/
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Cleanup registry login
+        if: always()
+        run: docker logout ghcr.io 2>/dev/null || true
+
+  validate:
+    name: Pull candidate by digest and qualify (fresh runner)
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download candidate build records
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: xdna1-candidate-build-records
+          path: candidate-out
+      - name: Login to GHCR for pull-by-digest qualification
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$GHCR_TOKEN" | \
+            docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Pull by digest, verify identity/config/library and qualify
+        env:
+          XDNA1_CANDIDATE_MODE: validate
+          XDNA1_CANDIDATE_VERSION: ${{ inputs.version }}
+          XDNA1_CANDIDATE_SOURCE_SHA: ${{ inputs.source_sha }}
+          XDNA1_CANDIDATE_DIGEST: ${{ needs.publish.outputs.digest }}
+          XDNA1_CANDIDATE_REGISTRY: ghcr.io/mitchins/frigate-xdna-xdna1
+        run: python3 tools/xdna1/release_candidate.py
+      - name: Upload candidate qualification records
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: xdna1-candidate-qualification-records
+          path: candidate-out/
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Cleanup registry login
+        if: always()
+        run: docker logout ghcr.io 2>/dev/null || true

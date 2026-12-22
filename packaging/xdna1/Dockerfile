@@ -102,6 +102,7 @@ RUN /opt/fxdna/compile-venv/bin/python -c "import aie, onnx, frigate_xdna.backen
 # (mlir-aie-derived kernels, the mlir_aie and llvm-aie wheels): same place as the
 # vendor image (packaging/Dockerfile).
 COPY THIRD_PARTY_NOTICES.md /opt/fxdna/legal/THIRD_PARTY_NOTICES.md
+COPY LICENSE /opt/fxdna/legal/LICENSE
 COPY licenses /opt/fxdna/legal/licenses
 COPY packaging/xdna1/component-map.json /opt/fxdna/legal/xdna1-component-map.json
 COPY --from=build /build/gcc-version.txt /opt/fxdna/gcc-version.txt
@@ -114,7 +115,7 @@ LABEL org.opencontainers.image.source="https://github.com/mitchins/frigate-xdna"
       org.opencontainers.image.revision="${FXDNA_REVISION}" \
       org.opencontainers.image.version="${FXDNA_VERSION}" \
       org.opencontainers.image.created="${FXDNA_CREATED}" \
-      org.opencontainers.image.licenses="MIT for project source; Apache-2.0 WITH LLVM-exception components, see /opt/fxdna/legal"
+      org.opencontainers.image.licenses="MIT for project source; Apache-2.0 WITH LLVM-exception components; Ubuntu/XRT and Python packages retain their own licences, see /opt/fxdna/legal"
 RUN printf '{"schema_version": 1, "version": "%s", "revision": "%s"}\n' \
       "$FXDNA_VERSION" "$FXDNA_REVISION" > /opt/fxdna/build-identity.json \
  && chmod 644 /opt/fxdna/build-identity.json \
