@@ -1,6 +1,7 @@
 """Hardware-free tests for the XDNA1 candidate guard/validation helpers."""
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -96,6 +97,20 @@ class TestGates(unittest.TestCase):
         self.assertEqual(result["sonar"]["gate"], "OK")
         self.assertEqual(len(result["checks"]), len(candidate.REQUIRED_CHECKS))
 
+    def test_handoff_must_have_run_successfully(self):
+        handoff = "XDNA1 candidate handoff rehearsal (loopback registry)"
+        others = [
+            dict(name=name, status="completed", conclusion="success")
+            for name in candidate.REQUIRED_CHECKS if name != handoff
+        ]
+        skipped = dict(name=handoff, status="completed", conclusion="skipped")
+        for checks in (others, [*others, skipped]):
+            getter = self._getter(checks=checks)
+            with self.assertRaisesRegex(candidate.CandidateError, "handoff rehearsal"):
+                candidate._check_github_checks(
+                    SHA, "mitchins/frigate-xdna", "fixture", getter
+                )
+
     def test_check_source_gates_rejects_failed_missing_or_red_sonar(self):
         for getter in (
             self._getter(failing_check="GitGuardian Security Checks"),
@@ -149,6 +164,49 @@ class TestGates(unittest.TestCase):
                 candidate.CANDIDATE_REGISTRY, "0.1.0-rc.1",
                 docker_runner=denied_runner,
             )
+
+
+class TestBuildEvidence(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.out = Path(tmp.name)
+        self.sbom = self.out / candidate.dry.SBOM_FILE
+        self.sbom.write_bytes(b"{}")
+        self.manifest = {"sbom_sha256": candidate.dry.sha256_file(self.sbom)}
+        self.record = {
+            "subject_name": candidate.CANDIDATE_REGISTRY,
+            "subject_digest": DIGEST,
+            "pull_reference": f"{candidate.CANDIDATE_REGISTRY}@{DIGEST}",
+            "provenance_id": "101", "sbom_id": "102", **self.manifest,
+        }
+        self.path = self.out / "attestation-record.json"
+
+    def check(self, digest=DIGEST):
+        candidate._check_build_evidence(
+            self.out, self.manifest, {"digest": DIGEST}, digest
+        )
+
+    def test_receipt_alone_cannot_qualify(self):
+        with self.assertRaises(candidate.CandidateError):
+            self.check()
+        candidate.write_json(self.path, self.record)
+        self.check()
+        with self.assertRaises(candidate.CandidateError):
+            self.check("")
+        with self.assertRaises(candidate.CandidateError):
+            self.check("sha256:" + "0" * 64)
+
+    def test_attestation_record_must_match_the_candidate_and_sbom(self):
+        for key in self.record:
+            with self.subTest(key=key):
+                candidate.write_json(self.path, {**self.record, key: ""})
+                with self.assertRaises(candidate.CandidateError):
+                    self.check()
+        candidate.write_json(self.path, self.record)
+        self.sbom.write_bytes(b'{"changed":true}')
+        with self.assertRaises(candidate.CandidateError):
+            self.check()
 
 
 class TestRegistriesAndDigests(unittest.TestCase):

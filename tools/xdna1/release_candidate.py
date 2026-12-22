@@ -45,6 +45,7 @@ DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 REQUIRED_CHECKS = (
     "Hardware-free tests + coverage + lint",
     "XDNA1 appliance image build (no push)",
+    "XDNA1 candidate handoff rehearsal (loopback registry)",
     "SonarQube",
 )
 ALLOWED_CHECK_CONCLUSIONS = frozenset({"success", "skipped", "neutral"})
@@ -611,6 +612,34 @@ def _verify_pull_reference(registry: str, digest: str,
     return image_id, pinned_ref
 
 
+def _check_build_evidence(out_dir: Path, manifest: dict, receipt: dict,
+                          build_digest: str) -> None:
+    """Require the publish job's output and the two recorded GitHub attestations."""
+    _verify_digest_matches(build_digest, receipt["digest"])
+    try:
+        record = json.loads((out_dir / "attestation-record.json").read_text(
+            encoding="utf-8"
+        ))
+        sbom_sha = dry.sha256_file(out_dir / dry.SBOM_FILE)
+    except (OSError, ValueError) as exc:
+        raise CandidateError(f"cannot read candidate build evidence: {exc}") from exc
+    if not isinstance(record, dict) or not all(
+        record.get(key) for key in ("provenance_id", "sbom_id")
+    ):
+        raise CandidateError("missing GitHub provenance or SBOM attestation ID")
+    expected = {
+        "subject_name": CANDIDATE_REGISTRY,
+        "subject_digest": receipt["digest"],
+        "pull_reference": f"{CANDIDATE_REGISTRY}@{receipt['digest']}",
+        "sbom_sha256": sbom_sha,
+    }
+    for key, value in expected.items():
+        if record.get(key) != value:
+            raise CandidateError(f"attestation record mismatch: {key}")
+    if manifest.get("sbom_sha256") != sbom_sha:
+        raise CandidateError("candidate SBOM does not match build manifest")
+
+
 def run_validate() -> dict:
     version = validate_version(os.environ.get("XDNA1_CANDIDATE_VERSION", ""))
     source_sha = validate_source_sha(
@@ -626,13 +655,6 @@ def run_validate() -> dict:
     receipt = json.loads(
         (out_dir / RECEIPT_FILE).read_text(encoding="utf-8")
     )
-    expected_digest = os.environ.get("XDNA1_CANDIDATE_DIGEST", "").strip()
-    if expected_digest:
-        validate_digest(expected_digest)
-        if expected_digest != receipt.get("digest"):
-            raise CandidateError(
-                "registry digest from build output does not match receipt"
-            )
     if manifest.get("version") != version or manifest.get("source_sha") != source_sha:
         raise CandidateError("manifest version/source does not match dispatch")
     if receipt.get("version") != version or receipt.get("source_sha") != source_sha:
@@ -657,6 +679,9 @@ def run_validate() -> dict:
         "errors": errors,
     }
     try:
+        _check_build_evidence(
+            out_dir, manifest, receipt, os.environ.get("XDNA1_CANDIDATE_DIGEST", "")
+        )
         image_id, pinned_ref = _verify_pull_reference(
             registry, digest, receipt.get("local_image_id", "")
         )

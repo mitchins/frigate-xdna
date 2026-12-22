@@ -74,9 +74,9 @@ requires `publish: true` and the repository variable
 `XDNA1_CANDIDATE_PUBLISH_ENABLED` set to `true`, plus the explicit
 `approval` input token `I_APPROVE_XDNA1_CANDIDATE`. The guard also verifies
 that the requested `source_sha` is the current `main` commit and that its
-source CI check-runs (excluding candidate-workflow jobs from this and
-previous attempts) and SonarCloud main gate/analysis are green for that exact
-revision. All candidate dispatches share one fixed concurrency group
+source CI checks, including the loopback handoff, and SonarCloud main gate
+are green for that revision. It ignores jobs from the candidate workflow
+itself. All candidate dispatches share one fixed concurrency group
 (`xdna1-candidate-publish`, `cancel-in-progress: false`) so whitespace variants
 of the same version cannot run concurrently; running/approval-waiting runs are
 not cancelled.
@@ -94,7 +94,9 @@ or notice text differs from `packaging/xdna1/distribution-review.json`
 (unreviewed package drift). It then pushes those same bytes to
 `ghcr.io/mitchins/frigate-xdna-xdna1:<version>`, records the registry
 manifest digest and immutable pull reference, and attaches build-provenance
-and SBOM attestations. A fresh-runner `validate` job pulls that exact
+and SBOM attestations. A fresh-runner `validate` job requires the published
+digest output, both GitHub attestation IDs and a matching subject and SBOM
+hash in the build records. It pulls that exact
 digest, rechecks identity, image configuration, packaged root-owned
 library and notices, and writes `candidate-qualification.json`; a failed
 post-push check leaves the candidate unqualified. There is no overwrite
@@ -127,7 +129,9 @@ identified from installed copyright hints) are recorded with exact source
 package/version references; the source is not embedded beyond project/derived
 sources in the wheel.
 
-Proposed dispatch inputs (not executed): `version: 0.1.0-rc.1`,
+Check both Git tag forms and the XDNA1 registry tag before choosing a version.
+The vendor release already uses `v0.1.0-rc.1`.
+Example dispatch inputs, subject to availability, are `version: 0.1.4-rc.1`,
 `source_sha: <exact reviewed main SHA>`, `approval: I_APPROVE_XDNA1_CANDIDATE`,
 `publish: true`, after the maintainer sets `XDNA1_CANDIDATE_PUBLISH_ENABLED=true`
 and the `xdna1-candidate` environment is protected with required reviewers.

@@ -48,6 +48,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      checks: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,6 +75,7 @@ jobs:
     environment: xdna1-candidate
     permissions:
       contents: read
+      checks: read
       packages: write
       id-token: write
       attestations: write
@@ -107,14 +109,14 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: python3 tools/xdna1/release_candidate.py
       - name: Attest build provenance (OIDC)
-        if: ${{ steps.candidate.outputs.digest != '' }}
+        id: provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/mitchins/frigate-xdna-xdna1
           subject-digest: ${{ steps.candidate.outputs.digest }}
           push-to-registry: false
       - name: Attest SBOM (OIDC)
-        if: ${{ steps.candidate.outputs.digest != '' }}
+        id: sbom
         uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
         with:
           subject-name: ghcr.io/mitchins/frigate-xdna-xdna1
@@ -122,10 +124,11 @@ jobs:
           sbom-path: candidate-out/sbom.json
           push-to-registry: false
       - name: Record attestation subjects in candidate evidence
-        if: ${{ steps.candidate.outputs.digest != '' }}
         env:
           CANDIDATE_DIGEST: ${{ steps.candidate.outputs.digest }}
           CANDIDATE_PULL_REFERENCE: ${{ steps.candidate.outputs.pull_reference }}
+          PROVENANCE_ID: ${{ steps.provenance.outputs.attestation-id }}
+          SBOM_ID: ${{ steps.sbom.outputs.attestation-id }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -136,6 +139,8 @@ jobs:
           from pathlib import Path
           out = Path("candidate-out")
           sbom = out / "sbom.json"
+          if not all(os.environ.get(k) for k in ("CANDIDATE_DIGEST", "PROVENANCE_ID", "SBOM_ID")):
+              raise SystemExit("Missing candidate digest or GitHub attestation ID")
           record = {
               "schema_version": 1,
               "subject_name": "ghcr.io/mitchins/frigate-xdna-xdna1",
@@ -144,6 +149,8 @@ jobs:
               "sbom_path": "sbom.json",
               "sbom_sha256": hashlib.sha256(sbom.read_bytes()).hexdigest(),
               "attestations": ["build-provenance", "cyclonedx-sbom"],
+              "provenance_id": os.environ["PROVENANCE_ID"],
+              "sbom_id": os.environ["SBOM_ID"],
               "push_to_registry": False,
               "recorded_at": datetime.now(timezone.utc).strftime(
                   "%Y-%m-%dT%H:%M:%SZ"
